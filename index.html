@@ -1,0 +1,372 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Gravity Pixel</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      background: #070b07;
+    }
+
+    html,
+    body {
+      width: 100%;
+      height: 100%;
+      margin: 0;
+      padding: 0;
+      overflow: hidden;
+      background: #070b07;
+    }
+
+    body {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    #screen {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+      object-fit: contain;
+      background: #070b07;
+      image-rendering: pixelated;
+      filter: drop-shadow(0 0 6px rgba(74, 246, 38, 0.35));
+    }
+
+    body::after {
+      position: fixed;
+      inset: 0;
+      z-index: 10;
+      background: repeating-linear-gradient(
+        to bottom,
+        rgba(0, 0, 0, 0) 0px,
+        rgba(0, 0, 0, 0) 2px,
+        rgba(0, 0, 0, 0.35) 3px,
+        rgba(0, 0, 0, 0.35) 4px
+      );
+      content: "";
+      pointer-events: none;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="screen" width="256" height="256"></canvas>
+  <script>
+    "use strict";
+
+    const TERMINAL_MAIN = "#4AF626";
+    const TERMINAL_INFO = "#1f6e10";
+    const AMBER = "#FFB000";
+    const MAX_COLS = 40;
+    const MAX_ROWS = 19;
+    const MARGIN = 8;
+    const LINE_HEIGHT = 12;
+    const FONT_SIZE = 10;
+
+    const gameState = {
+      gravity: 1.0,
+      mode: "terminal",
+      power: true,
+      credits: 100,
+      user: "OPERATOR",
+    };
+    let gravityIsFloat = true;
+    let currentInput = "";
+    let history = [];
+    let startedAt = performance.now();
+
+    const startupLines = [
+      { text: "Loading...", row: 0, delay: 0, typeSpeed: 0.05, color: TERMINAL_INFO },
+      { text: "NBJAT v0.01c [READY]", row: 0, delay: 1, typeSpeed: 0.04, color: TERMINAL_INFO },
+      { text: "------------------------", row: 1, delay: 0.2, typeSpeed: 0.01, color: TERMINAL_INFO },
+      { text: "> INIT NBJAT...", row: 3, delay: 0.4, typeSpeed: 0.04, color: TERMINAL_MAIN },
+      { text: "> STATUS: ONLINE", row: 4, delay: 0.5, typeSpeed: 0.04, color: TERMINAL_MAIN },
+    ];
+
+    const startupSchedule = [];
+    let timeline = 0;
+    for (const line of startupLines) {
+      const duration = line.text.length * line.typeSpeed;
+      const startAt = timeline + line.delay;
+      startupSchedule.push({ ...line, startAt, duration });
+      timeline = startAt + duration;
+    }
+
+    const commandDefinitions = {
+      help: {
+        text: [
+          "COMMANDS: STATUS, GRAVITY <NUM>,",
+          "NAME <TEXT>, POWER, BOOST, REBOOT, CLEAR",
+        ],
+        color: AMBER,
+      },
+      status: {
+        text: [
+          "USER: {user} | POWER: {power}",
+          "GRAVITY: {gravity}G | CREDITS: {credits}",
+        ],
+        color: TERMINAL_MAIN,
+      },
+      gravity: {
+        set: { gravity: "$arg" },
+        text: "GRAVITY UPDATED TO {gravity}G",
+        color: AMBER,
+      },
+      name: {
+        set: { user: "$arg" },
+        text: "OPERATOR REGISTERED: {user}",
+        color: TERMINAL_MAIN,
+      },
+      power: {
+        toggle: "power",
+        text: "SYSTEM POWER STATE: {power}",
+        color: AMBER,
+      },
+      boost: {
+        add: { credits: -25, gravity: 0.5 },
+        text: "BOOSTED! GRAVITY: {gravity}G (-25 CREDITS)",
+        color: TERMINAL_MAIN,
+      },
+      launch: {
+        set: { mode: "game" },
+        text: "LAUNCHING SIMULATION...",
+        color: TERMINAL_MAIN,
+      },
+      reboot: { action: "reboot" },
+      clear: { action: "clear" },
+    };
+
+    function displayValue(value, key) {
+      if (typeof value === "boolean") {
+        return value ? "True" : "False";
+      }
+      if (key === "gravity" && gravityIsFloat && Number.isInteger(value)) {
+        return `${value}.0`;
+      }
+      return String(value);
+    }
+
+    function wrapText(text) {
+      const characters = Array.from(text);
+      if (characters.length === 0) {
+        return [""];
+      }
+      const lines = [];
+      for (let i = 0; i < characters.length; i += MAX_COLS) {
+        lines.push(characters.slice(i, i + MAX_COLS).join(""));
+      }
+      return lines;
+    }
+
+    function addResponse(text, color = TERMINAL_MAIN) {
+      const formatted = String(text).replace(/\{(\w+)\}/g, (match, key) => {
+        if (!(key in gameState)) {
+          return match;
+        }
+        return displayValue(gameState[key], key);
+      });
+      for (const line of wrapText(formatted)) {
+        history.push([line, color]);
+      }
+    }
+
+    function parseGravityArgument(arg) {
+      if (arg.includes(".")) {
+        const value = Number(arg);
+        if (Number.isFinite(value)) {
+          gravityIsFloat = true;
+          return value;
+        }
+      } else if (/^[+-]?\d+$/.test(arg)) {
+        gravityIsFloat = false;
+        return Number(arg);
+      }
+      return arg;
+    }
+
+    function runCommand(command) {
+      const [, baseCommand, arg] = /^(\S+)(?:\s+([\s\S]*))?$/.exec(command.trim());
+      const entry = commandDefinitions[baseCommand.toLowerCase()];
+      if (!entry) {
+        addResponse(`UNKNOWN CMD: '${command}'`, AMBER);
+        return;
+      }
+
+      if (entry.set) {
+        for (const [variable, newValue] of Object.entries(entry.set)) {
+          if (newValue === "$arg") {
+            if (arg === undefined || arg === null) {
+              addResponse(`USAGE: ${baseCommand.toUpperCase()} <VALUE>`, AMBER);
+              return;
+            }
+            gameState[variable] = variable === "gravity" ? parseGravityArgument(arg) : arg;
+          } else {
+            gameState[variable] = newValue;
+          }
+        }
+      }
+
+      if (entry.add) {
+        for (const [variable, delta] of Object.entries(entry.add)) {
+          gameState[variable] = (gameState[variable] || 0) + delta;
+          if (variable === "gravity") {
+            gravityIsFloat = true;
+          }
+        }
+      }
+
+      if (entry.toggle) {
+        const variable = entry.toggle;
+        gameState[variable] = !gameState[variable];
+      }
+
+      if (entry.action === "clear") {
+        history = [];
+        return;
+      }
+      if (entry.action === "reboot") {
+        history = [];
+        startedAt = performance.now();
+        return;
+      }
+
+      if (entry.text) {
+        const lines = Array.isArray(entry.text) ? entry.text : [entry.text];
+        for (const line of lines) {
+          addResponse(line, entry.color || TERMINAL_MAIN);
+        }
+      }
+    }
+
+    function handleKey(event) {
+      if (event.key === "Backspace") {
+        event.preventDefault();
+        currentInput = Array.from(currentInput).slice(0, -1).join("");
+      } else if (event.key === "Enter") {
+        event.preventDefault();
+        for (const line of wrapText(`> ${currentInput}`)) {
+          history.push([line, TERMINAL_MAIN]);
+        }
+        const command = currentInput.trim();
+        currentInput = "";
+        if (command) {
+          runCommand(command);
+        }
+      } else if (!event.ctrlKey && !event.metaKey && !event.altKey && Array.from(event.key).length === 1) {
+        currentInput += event.key;
+      }
+    }
+
+    function drawText(ctx, text, x, y, color, size = FONT_SIZE) {
+      ctx.fillStyle = color;
+      ctx.font = `${size}px monospace`;
+      ctx.textAlign = "left";
+      ctx.fillText(text, x, y);
+    }
+
+    function drawRows(ctx, rows, cursor) {
+      const scrollOffset = Math.max(0, rows.length - MAX_ROWS);
+      for (let i = scrollOffset; i < rows.length; i += 1) {
+        const visibleRow = i - scrollOffset;
+        const [text, color] = rows[i] || ["", TERMINAL_MAIN];
+        if (text) {
+          drawText(
+            ctx,
+            text,
+            MARGIN,
+            MARGIN + FONT_SIZE + visibleRow * LINE_HEIGHT,
+            color,
+          );
+        }
+      }
+
+      if (cursor) {
+        const visibleRow = cursor.row - scrollOffset;
+        if (visibleRow >= 0 && visibleRow < MAX_ROWS) {
+          const charWidth = Math.floor(FONT_SIZE * 0.6);
+          const x = MARGIN + cursor.col * charWidth;
+          const y = MARGIN + visibleRow * LINE_HEIGHT + 2;
+          if (Math.floor(Date.now() / 500) % 2 === 0) {
+            ctx.fillStyle = TERMINAL_MAIN;
+            ctx.fillRect(x, y, charWidth, FONT_SIZE);
+          }
+        }
+      }
+    }
+
+    function makePromptRows(startRow, rows) {
+      for (const [text, color] of history) {
+        rows[startRow] = [text, color];
+        startRow += 1;
+      }
+
+      const promptLines = wrapText(`> ${currentInput}`);
+      for (let i = 0; i < promptLines.length; i += 1) {
+        rows[startRow + i] = [promptLines[i], TERMINAL_MAIN];
+      }
+
+      const lastLine = promptLines[promptLines.length - 1];
+      let cursorRow = startRow + promptLines.length - 1;
+      let cursorCol = Array.from(lastLine).length;
+      if (cursorCol >= MAX_COLS) {
+        cursorRow += 1;
+        cursorCol = 0;
+      }
+      while (rows.length <= cursorRow) {
+        rows.push(["", TERMINAL_MAIN]);
+      }
+      return { row: cursorRow, col: cursorCol };
+    }
+
+    function updateFrame() {
+      const canvas = document.getElementById("screen");
+      const ctx = canvas.getContext("2d");
+      ctx.imageSmoothingEnabled = false;
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+      const rows = [];
+      let cursor = null;
+      if (gameState.mode === "terminal") {
+        const elapsed = (performance.now() - startedAt) / 1000;
+        let lastRow = 0;
+        for (const line of startupSchedule) {
+          const time = elapsed - line.startAt;
+          if (time < 0) {
+            continue;
+          }
+          const visibleLength = line.typeSpeed <= 0
+            ? line.text.length
+            : Math.min(line.text.length, Math.floor(time / line.typeSpeed));
+          rows[line.row] = [line.text.slice(0, visibleLength), line.color];
+          lastRow = Math.max(lastRow, line.row);
+        }
+        for (let i = 0; i < rows.length; i += 1) {
+          if (!rows[i]) {
+            rows[i] = ["", TERMINAL_MAIN];
+          }
+        }
+
+        const finalLine = startupSchedule[startupSchedule.length - 1];
+        if (elapsed - finalLine.startAt >= finalLine.duration) {
+          cursor = makePromptRows(lastRow + 2, rows);
+        }
+      } else if (gameState.mode === "game") {
+        rows[0] = [`SIMULATION ACTIVE [${gameState.user}]`, AMBER];
+        rows[1] = [`GRAVITY SETTING: ${displayValue(gameState.gravity, "gravity")}G`, TERMINAL_MAIN];
+        rows[2] = ["------------------------", TERMINAL_INFO];
+        rows[3] = ["", TERMINAL_MAIN];
+        cursor = makePromptRows(4, rows);
+      }
+
+      drawRows(ctx, rows, cursor);
+      requestAnimationFrame(updateFrame);
+    }
+
+    document.addEventListener("keydown", handleKey);
+    requestAnimationFrame(updateFrame);
+  </script>
+</body>
+</html>
