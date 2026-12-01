@@ -171,26 +171,42 @@ def bind_keyboard(on_key_callback):
 
     ui.keyboard(on_key=_handle)
 
-
-def render():
-    """Flushes all rows and queued terminal commands to the browser screen."""
+def render(max_rows=20, pinned_rows=0):
+    """Flushes all rows to the browser, scrolling everything upward once > max_rows."""
     global _timeline, last_row
+
+    # Push all rows upward once the bottom line passes row 19
+    scroll_offset = max(0, (last_row + 1) - max_rows)
+
+    for key, item in _row_buffer.items():
+        if isinstance(key, str) and key.startswith("cursor_"):
+            _, row, col, color, size, line_height, margin = item
+            visible_row = row if row < pinned_rows else row - scroll_offset
+            if pinned_rows <= visible_row < max_rows or (
+                row < pinned_rows and 0 <= visible_row < max_rows
+            ):
+                char_w = int(size * 0.6)
+                x = int(margin + (col * char_w))
+                y = int(margin + (visible_row * line_height) + 2)
+                _draw_queue.append(
+                    f'ctx.fillStyle="{color}"; ctx.fillRect({x}, {y}, {char_w}, {size});'
+                )
+        else:
+            row = key
+            text, col, color, size, line_height, margin = item
+            visible_row = row if row < pinned_rows else row - scroll_offset
+            if text and visible_row >= pinned_rows and visible_row < max_rows:
+                x = margin + (col * (size * 0.6))
+                y = margin + size + (visible_row * line_height)
+                draw_text(text, x, y, color=color, size=size, align="left")
+            elif text and row < pinned_rows:
+                x = margin + (col * (size * 0.6))
+                y = margin + size + (row * line_height)
+                draw_text(text, x, y, color=color, size=size, align="left")
+
+    _row_buffer.clear()
     _timeline = 0.0
     last_row = 0
-
-    for row, (
-        text,
-        col,
-        color,
-        size,
-        line_height,
-        margin,
-    ) in _row_buffer.items():
-        if text:
-            x = margin + (col * (size * 0.6))
-            y = margin + size + (row * line_height)
-            draw_text(text, x, y, color=color, size=size, align="left")
-    _row_buffer.clear()
 
     commands = "\n".join(_draw_queue)
     _draw_queue.clear()

@@ -15,6 +15,15 @@ COLOR_MAP = {
     "amber": term.AMBER,
 }
 
+# Shared variables that JSON commands and app.py can both read and change
+game_state = {
+    "gravity": 1.0,
+    "mode": "terminal",
+    "power": True,
+    "credits": 100,
+    "user": "OPERATOR",
+}
+
 
 def _load_commands():
     """Reads commands.json from disk so edits apply immediately without restarting."""
@@ -33,8 +42,12 @@ def _wrap_text(text, width=MAX_COLS):
 
 
 def _add_response(text, color=term.TERMINAL_MAIN):
-    """Wraps long command responses cleanly onto multiple rows."""
-    for line in _wrap_text(text):
+    """Replaces {variable} placeholders and wraps long responses onto multiple rows."""
+    try:
+        formatted = str(text).format(**game_state)
+    except KeyError as e:
+        formatted = f"MISSING VAR {e} IN: {text}"
+    for line in _wrap_text(formatted):
         history.append((line, color))
 
 
@@ -56,29 +69,67 @@ def handle_key(key):
 
 
 def run_command(cmd):
-    """Looks up the typed command inside commands.json and runs its response."""
+    """Looks up the command in commands.json, updates variables, and prints text."""
     commands_data = _load_commands()
-    entry = commands_data.get(cmd.lower())
 
-    if not entry:
-        _add_response(f"UNKNOWN CMD: {cmd}", term.AMBER)
+    if "_error" in commands_data:
+        _add_response(commands_data["_error"]["text"], term.AMBER)
         return
 
-    # Handle special actions like clearing the terminal
-    if entry.get("action") == "clear":
+    # Split into base command (parts[0]) and optional argument (parts[1])
+    parts = cmd.split(maxsplit=1)
+    base_cmd = parts[0].lower()
+    arg = parts[1] if len(parts) > 1 else None
+
+    entry = commands_data.get(base_cmd)
+    if not entry:
+        _add_response(f"UNKNOWN CMD: '{cmd}'", term.AMBER)
+        return
+
+    # 1. Set exact variables defined in JSON: "set": {"gravity": 0.2, "mode": "game"}
+    if "set" in entry:
+        for var_name, new_val in entry["set"].items():
+            if new_val == "$arg":
+                if arg is not None:
+                    try:
+                        game_state[var_name] = float(arg) if "." in arg else int(arg)
+                    except ValueError:
+                        game_state[var_name] = arg
+                else:
+                    _add_response(f"USAGE: {base_cmd.upper()} <VALUE>", term.AMBER)
+                    return
+            else:
+                game_state[var_name] = new_val
+
+    # 2. Add/subtract numbers: "add": {"credits": -10}
+    if "add" in entry:
+        for var_name, delta in entry["add"].items():
+            game_state[var_name] = game_state.get(var_name, 0) + delta
+
+    # 3. Flip True/False booleans: "toggle": "power"
+    if "toggle" in entry:
+        var_name = entry["toggle"]
+        game_state[var_name] = not game_state.get(var_name, False)
+
+    # 4. Special built-in actions
+    action = entry.get("action")
+    if action == "clear":
         history.clear()
         return
+    elif action == "reboot":
+        history.clear()
+        term.reset_clock()
+        return
 
-    # Resolve color name from JSON (defaults to TERMINAL_MAIN)
+    # 5. Print response text (with live {variable} values inserted)
     color_key = entry.get("color", "main").lower()
     color = COLOR_MAP.get(color_key, color_key)
 
-    # Support either a single string or a list of lines in JSON
     text_data = entry.get("text", "")
     if isinstance(text_data, list):
         for line in text_data:
             _add_response(line, color)
-    else:
+    elif text_data:
         _add_response(text_data, color)
 
 
@@ -86,7 +137,7 @@ def draw_prompt(start_row):
     """Renders wrapped history, wrapped active typing, and the moving cursor."""
     row = start_row
 
-    for line_text, line_color in history[-8:]:
+    for line_text, line_color in history:
         term.print_line(line_text, row=row, color=line_color)
         row += 1
 

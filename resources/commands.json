@@ -1,18 +1,45 @@
 {
   "help": {
-    "text": "COMMANDS: HELP, STATUS, ABOUT, CLEAR",
+    "text": [
+      "COMMANDS: STATUS, GRAVITY <NUM>,",
+      "NAME <TEXT>, POWER, BOOST, REBOOT, CLEAR"
+    ],
     "color": "amber"
   },
   "status": {
-    "text": "SYSTEM NOMINAL. GRAVITY ONLINE.",
+    "text": [
+      "USER: {user} | POWER: {power}",
+      "GRAVITY: {gravity}G | CREDITS: {credits}"
+    ],
     "color": "main"
   },
-  "about": {
-    "text": [
-      "NBJAT v0.01b - NO BUILDERS JUST A TOOL",
-      "BUILT FOR LOW-RES CRT TERMINAL OPS."
-    ],
-    "color": "info"
+  "gravity": {
+    "set": { "gravity": "$arg" },
+    "text": "GRAVITY UPDATED TO {gravity}G",
+    "color": "amber"
+  },
+  "name": {
+    "set": { "user": "$arg" },
+    "text": "OPERATOR REGISTERED: {user}",
+    "color": "main"
+  },
+  "power": {
+    "toggle": "power",
+    "text": "SYSTEM POWER STATE: {power}",
+    "color": "amber"
+  },
+  "boost": {
+    "add": { "credits": -25, "gravity": 0.5 },
+    "text": "BOOSTED! GRAVITY: {gravity}G (-25 CREDITS)",
+    "color": "main"
+  },
+  "launch": {
+    "set": { "mode": "game" },
+    "text": "LAUNCHING SIMULATION...",
+    "color": "main"
+  },
+  "reboot": {
+    "action": "reboot"
   },
   "clear": {
     "action": "clear"
