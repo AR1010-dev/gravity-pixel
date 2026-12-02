@@ -1,9 +1,10 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Gravity Pixel</title>
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src 'none'; connect-src 'self' ws: wss:;">
+  <title>chat prototype</title>
   <style>
     :root {
       color-scheme: dark;
@@ -67,20 +68,16 @@
     const FONT_SIZE = 10;
 
     const gameState = {
-      gravity: 1.0,
-      mode: "terminal",
-      power: true,
-      credits: 100,
       user: "OPERATOR",
     };
-    let gravityIsFloat = true;
     let currentInput = "";
     let history = [];
     let startedAt = performance.now();
+    let chatSocket = null;
 
     const startupLines = [
-      { text: "Loading...", row: 0, delay: 0, typeSpeed: 0.05, color: TERMINAL_INFO },
-      { text: "NBJAT v0.01c [READY]", row: 0, delay: 1, typeSpeed: 0.04, color: TERMINAL_INFO },
+      { text: "Loading...", row: 0, delay: 0, typeSpeed: 0, color: TERMINAL_INFO },
+      { text: "NBJAT v0.02a [READY]", row: 0, delay: 1, typeSpeed: 0.04, color: TERMINAL_INFO },
       { text: "------------------------", row: 1, delay: 0.2, typeSpeed: 0.01, color: TERMINAL_INFO },
       { text: "> INIT NBJAT...", row: 3, delay: 0.4, typeSpeed: 0.04, color: TERMINAL_MAIN },
       { text: "> STATUS: ONLINE", row: 4, delay: 0.5, typeSpeed: 0.04, color: TERMINAL_MAIN },
@@ -98,21 +95,9 @@
     const commandDefinitions = {
       help: {
         text: [
-          "COMMANDS: STATUS, GRAVITY <NUM>,",
-          "NAME <TEXT>, POWER, BOOST, REBOOT, CLEAR",
+          "CREATE, JOIN <32-BIT NO>, SAY <TEXT>,",
+          "LEAVE, NAME <TEXT>",
         ],
-        color: AMBER,
-      },
-      status: {
-        text: [
-          "USER: {user} | POWER: {power}",
-          "GRAVITY: {gravity}G | CREDITS: {credits}",
-        ],
-        color: TERMINAL_MAIN,
-      },
-      gravity: {
-        set: { gravity: "$arg" },
-        text: "GRAVITY UPDATED TO {gravity}G",
         color: AMBER,
       },
       name: {
@@ -120,32 +105,9 @@
         text: "OPERATOR REGISTERED: {user}",
         color: TERMINAL_MAIN,
       },
-      power: {
-        toggle: "power",
-        text: "SYSTEM POWER STATE: {power}",
-        color: AMBER,
-      },
-      boost: {
-        add: { credits: -25, gravity: 0.5 },
-        text: "BOOSTED! GRAVITY: {gravity}G (-25 CREDITS)",
-        color: TERMINAL_MAIN,
-      },
-      launch: {
-        set: { mode: "game" },
-        text: "LAUNCHING SIMULATION...",
-        color: TERMINAL_MAIN,
-      },
-      reboot: { action: "reboot" },
-      clear: { action: "clear" },
     };
 
     function displayValue(value, key) {
-      if (typeof value === "boolean") {
-        return value ? "True" : "False";
-      }
-      if (key === "gravity" && gravityIsFloat && Number.isInteger(value)) {
-        return `${value}.0`;
-      }
       return String(value);
     }
 
@@ -173,23 +135,148 @@
       }
     }
 
-    function parseGravityArgument(arg) {
-      if (arg.includes(".")) {
-        const value = Number(arg);
-        if (Number.isFinite(value)) {
-          gravityIsFloat = true;
-          return value;
-        }
-      } else if (/^[+-]?\d+$/.test(arg)) {
-        gravityIsFloat = false;
-        return Number(arg);
+    function normalizeRoomNumber(value) {
+      if (!/^\d{1,10}$/.test(value)) {
+        return null;
       }
-      return arg;
+      const number = Number(value);
+      return Number.isInteger(number) && number <= 0xFFFFFFFF
+        ? String(number)
+        : null;
+    }
+
+    function joinChat(value) {
+      const room = normalizeRoomNumber(value);
+      if (room === null) {
+        addResponse("USAGE: JOIN <32-BIT NUMBER 0-4294967295>", AMBER);
+        return;
+      }
+      if (!location.host) {
+        addResponse("OPEN THIS PAGE THROUGH THE CHAT SERVER URL", AMBER);
+        return;
+      }
+
+      if (chatSocket) {
+        chatSocket.onclose = null;
+        chatSocket.close();
+      }
+      const protocol = location.protocol === "https:" ? "wss:" : "ws:";
+      const socket = new WebSocket(`${protocol}//${location.host}/chat`);
+      chatSocket = socket;
+      socket.addEventListener("open", () => {
+        if (chatSocket !== socket) {
+          socket.close();
+          return;
+        }
+        socket.send(JSON.stringify({ type: "join", room, name: gameState.user }));
+      });
+      socket.addEventListener("message", (event) => {
+        if (chatSocket !== socket) {
+          return;
+        }
+        let message;
+        try {
+          message = JSON.parse(event.data);
+        } catch {
+          addResponse("CHAT ERROR: INVALID SERVER RESPONSE", AMBER);
+          return;
+        }
+        if (message.type === "joined") {
+          addResponse(`CONNECTED TO ROOM ${room}`);
+        } else if (message.type === "history" && Array.isArray(message.messages)) {
+          for (const item of message.messages) {
+            addResponse(`[${item.name}] ${item.text}`, TERMINAL_INFO);
+          }
+        } else if (message.type === "message") {
+          addResponse(`[${message.name}] ${message.text}`);
+        } else if (message.type === "error") {
+          addResponse(`CHAT ERROR: ${message.message}`, AMBER);
+        }
+      });
+      socket.addEventListener("close", () => {
+        if (chatSocket === socket) {
+          chatSocket = null;
+          addResponse("CHAT DISCONNECTED", AMBER);
+        }
+      });
+      socket.addEventListener("error", () => {
+        if (chatSocket === socket) {
+          addResponse("CHAT CONNECTION FAILED", AMBER);
+        }
+      });
+      addResponse(`CONNECTING TO ROOM ${room}...`, TERMINAL_INFO);
+    }
+
+    async function createChatRoom() {
+      addResponse("CREATING CHAT ROOM...", TERMINAL_INFO);
+      try {
+        const response = await fetch("/rooms", { method: "POST" });
+        if (!response.ok) {
+          addResponse(`ROOM CREATION FAILED: SERVER ERROR ${response.status}`, AMBER);
+          return;
+        }
+        const result = await response.json();
+        const room = normalizeRoomNumber(result.room);
+        if (room === null) {
+          addResponse("ROOM CREATION FAILED: INVALID SERVER RESPONSE", AMBER);
+          return;
+        }
+        addResponse(`NEW ROOM NUMBER: ${room}`, TERMINAL_MAIN);
+        addResponse("SHARE THIS NUMBER TO INVITE PEOPLE", TERMINAL_INFO);
+        joinChat(room);
+      } catch {
+        addResponse("ROOM CREATION FAILED: SERVER UNAVAILABLE", AMBER);
+      }
+    }
+
+    function sendChatMessage(text) {
+      if (!chatSocket || chatSocket.readyState !== WebSocket.OPEN) {
+        addResponse("JOIN A ROOM FIRST", AMBER);
+        return;
+      }
+      if (!text.trim()) {
+        addResponse("USAGE: SAY <MESSAGE>", AMBER);
+        return;
+      }
+      chatSocket.send(JSON.stringify({ type: "message", text }));
     }
 
     function runCommand(command) {
       const [, baseCommand, arg] = /^(\S+)(?:\s+([\s\S]*))?$/.exec(command.trim());
-      const entry = commandDefinitions[baseCommand.toLowerCase()];
+      const normalizedCommand = baseCommand.toLowerCase();
+      if (normalizedCommand === "join") {
+        if (!arg) {
+          addResponse("USAGE: JOIN <32-BIT NUMBER>", AMBER);
+        } else {
+          joinChat(arg.trim());
+        }
+        return;
+      }
+      if (normalizedCommand === "create") {
+        if (arg) {
+          addResponse("USAGE: CREATE", AMBER);
+        } else {
+          createChatRoom();
+        }
+        return;
+      }
+      if (normalizedCommand === "say") {
+        sendChatMessage(arg || "");
+        return;
+      }
+      if (normalizedCommand === "leave") {
+        if (chatSocket) {
+          const socket = chatSocket;
+          chatSocket = null;
+          socket.onclose = null;
+          socket.close();
+          addResponse("LEFT CHAT ROOM");
+        } else {
+          addResponse("NOT IN A CHAT ROOM", AMBER);
+        }
+        return;
+      }
+      const entry = commandDefinitions[normalizedCommand];
       if (!entry) {
         addResponse(`UNKNOWN CMD: '${command}'`, AMBER);
         return;
@@ -202,35 +289,11 @@
               addResponse(`USAGE: ${baseCommand.toUpperCase()} <VALUE>`, AMBER);
               return;
             }
-            gameState[variable] = variable === "gravity" ? parseGravityArgument(arg) : arg;
+            gameState[variable] = arg;
           } else {
             gameState[variable] = newValue;
           }
         }
-      }
-
-      if (entry.add) {
-        for (const [variable, delta] of Object.entries(entry.add)) {
-          gameState[variable] = (gameState[variable] || 0) + delta;
-          if (variable === "gravity") {
-            gravityIsFloat = true;
-          }
-        }
-      }
-
-      if (entry.toggle) {
-        const variable = entry.toggle;
-        gameState[variable] = !gameState[variable];
-      }
-
-      if (entry.action === "clear") {
-        history = [];
-        return;
-      }
-      if (entry.action === "reboot") {
-        history = [];
-        startedAt = performance.now();
-        return;
       }
 
       if (entry.text) {
@@ -329,36 +392,28 @@
 
       const rows = [];
       let cursor = null;
-      if (gameState.mode === "terminal") {
-        const elapsed = (performance.now() - startedAt) / 1000;
-        let lastRow = 0;
-        for (const line of startupSchedule) {
-          const time = elapsed - line.startAt;
-          if (time < 0) {
-            continue;
-          }
-          const visibleLength = line.typeSpeed <= 0
-            ? line.text.length
-            : Math.min(line.text.length, Math.floor(time / line.typeSpeed));
-          rows[line.row] = [line.text.slice(0, visibleLength), line.color];
-          lastRow = Math.max(lastRow, line.row);
+      const elapsed = (performance.now() - startedAt) / 1000;
+      let lastRow = 0;
+      for (const line of startupSchedule) {
+        const time = elapsed - line.startAt;
+        if (time < 0) {
+          continue;
         }
-        for (let i = 0; i < rows.length; i += 1) {
-          if (!rows[i]) {
-            rows[i] = ["", TERMINAL_MAIN];
-          }
+        const visibleLength = line.typeSpeed <= 0
+          ? line.text.length
+          : Math.min(line.text.length, Math.floor(time / line.typeSpeed));
+        rows[line.row] = [line.text.slice(0, visibleLength), line.color];
+        lastRow = Math.max(lastRow, line.row);
+      }
+      for (let i = 0; i < rows.length; i += 1) {
+        if (!rows[i]) {
+          rows[i] = ["", TERMINAL_MAIN];
         }
+      }
 
-        const finalLine = startupSchedule[startupSchedule.length - 1];
-        if (elapsed - finalLine.startAt >= finalLine.duration) {
-          cursor = makePromptRows(lastRow + 2, rows);
-        }
-      } else if (gameState.mode === "game") {
-        rows[0] = [`SIMULATION ACTIVE [${gameState.user}]`, AMBER];
-        rows[1] = [`GRAVITY SETTING: ${displayValue(gameState.gravity, "gravity")}G`, TERMINAL_MAIN];
-        rows[2] = ["------------------------", TERMINAL_INFO];
-        rows[3] = ["", TERMINAL_MAIN];
-        cursor = makePromptRows(4, rows);
+      const finalLine = startupSchedule[startupSchedule.length - 1];
+      if (elapsed - finalLine.startAt >= finalLine.duration) {
+        cursor = makePromptRows(lastRow + 2, rows);
       }
 
       drawRows(ctx, rows, cursor);
