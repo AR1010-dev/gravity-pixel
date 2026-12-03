@@ -4,11 +4,25 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src 'none'; connect-src 'self' ws: wss:;">
-  <title>chat prototype</title>
+  <title>NBJAT v0.02a</title>
   <style>
     :root {
       color-scheme: dark;
-      background: #070b07;
+      --page: #2e2b26;
+      --screen: #0000aa;
+      --case-a: #f2ebdc;
+      --case-b: #e2dacb;
+      --case-c: #cdc3b0;
+      --case-top: #fffdf6;
+      --case-edge: #a89e8a;
+      --bezel-a: #24252b;
+      --bezel-b: #0f1014;
+      --bezel-edge: #3c3e46;
+      --badge: #6a6152;
+      --led-a: #ffe0a0;
+      --led-b: #e89400;
+      --led-c: #8a5600;
+      background: var(--page);
     }
 
     html,
@@ -18,69 +32,345 @@
       margin: 0;
       padding: 0;
       overflow: hidden;
-      background: #070b07;
+      background: var(--page);
     }
 
     body {
       display: flex;
       align-items: center;
       justify-content: center;
+      box-sizing: border-box;
+      padding: 16px;
+      font-family: "Courier New", monospace;
+    }
+
+    .pc {
+      box-sizing: border-box;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      width: min(92vw, 82vh);
+      padding: 16px 16px 10px;
+      border-radius: 10px;
+      background: linear-gradient(180deg, var(--case-a) 0%, var(--case-b) 45%, var(--case-c) 100%);
+      box-shadow:
+        inset 0 1px 0 var(--case-top),
+        inset 0 -3px 0 rgba(90, 82, 66, 0.35),
+        0 0 0 1px var(--case-edge),
+        0 22px 40px rgba(0, 0, 0, 0.55);
+    }
+
+    .bezel {
+      box-sizing: border-box;
+      width: 100%;
+      padding: 8px;
+      border-radius: 6px;
+      background: linear-gradient(180deg, var(--bezel-a), var(--bezel-b));
+      box-shadow:
+        inset 0 0 0 1px var(--bezel-edge),
+        inset 0 0 14px rgba(0, 0, 0, 0.9);
     }
 
     #screen {
       display: block;
-      width: 100vw;
-      height: 100vh;
-      object-fit: contain;
-      background: #070b07;
+      width: 100%;
+      height: auto;
+      background: var(--screen);
       image-rendering: pixelated;
-      filter: drop-shadow(0 0 6px rgba(74, 246, 38, 0.35));
     }
 
-    body::after {
-      position: fixed;
-      inset: 0;
-      z-index: 10;
-      background: repeating-linear-gradient(
-        to bottom,
-        rgba(0, 0, 0, 0) 0px,
-        rgba(0, 0, 0, 0) 2px,
-        rgba(0, 0, 0, 0.35) 3px,
-        rgba(0, 0, 0, 0.35) 4px
-      );
-      content: "";
-      pointer-events: none;
+    .badge {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 9px;
+      line-height: 1;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      color: var(--badge);
+    }
+
+    .led {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: radial-gradient(circle at 35% 30%, var(--led-a), var(--led-b) 55%, var(--led-c));
+      box-shadow: 0 0 6px rgba(255, 176, 0, 0.75);
+    }
+
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      margin: -1px;
+      padding: 0;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+      border: 0;
     }
   </style>
 </head>
 <body>
-  <canvas id="screen" width="256" height="256"></canvas>
+  <div class="pc">
+    <div class="bezel">
+      <canvas id="screen" width="256" height="256"></canvas>
+    </div>
+    <div class="badge"><span>NBJAT-286</span><span class="led"></span></div>
+    <div id="transcript" class="sr-only" role="log" aria-live="polite" aria-label="Chat transcript"></div>
+    <input id="mirror" class="sr-only" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Message input" />
+  </div>
   <script>
     "use strict";
 
-    const TERMINAL_MAIN = "#4AF626";
-    const TERMINAL_INFO = "#1f6e10";
-    const AMBER = "#FFB000";
+    let TERMINAL_MAIN = "#aaaaaa";
+    let TERMINAL_INFO = "#55ffff";
+    let AMBER = "#ffff55";
+    let TITLE_BAR_BG = "#c0c0c0";
+    let TITLE_BAR_TEXT = "#000000";
+    let STATUS_BAR_BG = "#aaaaaa";
+    let STATUS_BAR_TEXT = "#0000aa";
+    let BEVEL_LIGHT = "#ffffff";
+    let BEVEL_DARK = "#808080";
+    let BRAND_TEXT = "#505050";
+    let scanlines = false;
+    let activeTheme = 0;
     const MAX_COLS = 40;
-    const MAX_ROWS = 19;
+    const MAX_ROWS = 18;
     const MARGIN = 8;
     const LINE_HEIGHT = 12;
     const FONT_SIZE = 10;
+    const MAX_INPUT_LENGTH = 500;
+    const PROMPT = "C:\\> ";
+    const PROMPT_PREFIX = PROMPT.length;
+    const CURSOR_BLINK_MS = 500;
+    const TITLE_BAR_HEIGHT = 13;
+    const STATUS_BAR_HEIGHT = 12;
+    const CONTENT_TOP = 20;
+    const RECONNECT_BASE_MS = 500;
+    const RECONNECT_MAX_MS = 15000;
+    const RECONNECT_JITTER = 0.2;
+    const PROTOCOL_VERSION = 1;
+    const TRANSCRIPT_LIMIT = 400;
+
+    const THEMES = [
+      {
+        name: "DOS BLUE", screen: "#0000aa", main: "#aaaaaa", info: "#55ffff", accent: "#ffff55",
+        title: ["#c0c0c0", "#000000"], status: ["#aaaaaa", "#0000aa"],
+        page: "#2e2b26", case: "#e2dacb", bezel: "#15161b", badge: "#6a6152", scan: false,
+        shell: {
+          page: "#2e2b26", caseA: "#f2ebdc", caseB: "#e2dacb", caseC: "#cdc3b0",
+          caseTop: "#fffdf6", caseEdge: "#a89e8a", bezelA: "#24252b", bezelB: "#0f1014",
+          bezelEdge: "#3c3e46", badge: "#6a6152", ledA: "#ffe0a0", ledB: "#e89400", ledC: "#8a5600",
+        },
+        bevel: ["#ffffff", "#808080"], brand: "#505050",
+      },
+      {
+        name: "PHOSPHOR GREEN", screen: "#08110a", main: "#35ff6b", info: "#9dffb4", accent: "#e6ff8f",
+        title: ["#16301f", "#7dffa6"], status: ["#0f2417", "#4dff86"],
+        page: "#080c09", case: "#1b2a1f", bezel: "#050807", badge: "#5f8a6d", scan: true,
+      },
+      {
+        name: "AMBER CRT", screen: "#150d00", main: "#ffb000", info: "#ffcf6b", accent: "#fff0b3",
+        title: ["#2b1a00", "#ffc44d"], status: ["#1e1200", "#ffb000"],
+        page: "#120d07", case: "#3a2d1c", bezel: "#0a0806", badge: "#8a6a35", scan: true,
+      },
+      {
+        name: "PAPER WHITE", screen: "#f2efe6", main: "#33322e", info: "#1d6fa5", accent: "#a84a17",
+        title: ["#d9d4c7", "#26251f"], status: ["#cdc7b9", "#33322e"],
+        page: "#cfc9bb", case: "#fbf8f0", bezel: "#8d8677", badge: "#6b6455", scan: false,
+      },
+      {
+        name: "ICE BLUE", screen: "#071a26", main: "#a8e6ff", info: "#7fd6ff", accent: "#ffe27a",
+        title: ["#0d2b3d", "#c8f2ff"], status: ["#0a2233", "#8fdcff"],
+        page: "#050b10", case: "#12232e", bezel: "#03080c", badge: "#4d7f94", scan: true,
+      },
+      {
+        name: "VAPORWAVE", screen: "#2b1055", main: "#ff9ff3", info: "#9cecfb", accent: "#ffe66d",
+        title: ["#7b2ff7", "#fff0ff"], status: ["#4a1f8f", "#ffd6fb"],
+        page: "#14061f", case: "#2a1145", bezel: "#0b0113", badge: "#a06fd6", scan: false,
+      },
+      {
+        name: "NIXIE TUBE", screen: "#100603", main: "#ff7a1a", info: "#ffb266", accent: "#ffe066",
+        title: ["#2a0f06", "#ffa64d"], status: ["#1c0a04", "#ff8f3a"],
+        page: "#0c0705", case: "#2c1a12", bezel: "#060303", badge: "#7a4a2a", scan: false,
+      },
+      {
+        name: "MATRIX", screen: "#000000", main: "#00ff41", info: "#7dffa0", accent: "#d9ffdd",
+        title: ["#001a05", "#6bff8f"], status: ["#001206", "#00ff41"],
+        page: "#000000", case: "#0a120a", bezel: "#000000", badge: "#2f7a45", scan: true,
+      },
+      {
+        name: "SOLARIZED DARK", screen: "#002b36", main: "#93a1a1", info: "#2aa198", accent: "#b58900",
+        title: ["#073642", "#eee8d5"], status: ["#073642", "#93a1a1"],
+        page: "#001f27", case: "#0b3a45", bezel: "#001a21", badge: "#5f7f86", scan: false,
+      },
+      {
+        name: "SOLARIZED LIGHT", screen: "#fdf6e3", main: "#586e75", info: "#1663a0", accent: "#a83c0c",
+        title: ["#eee8d5", "#073642"], status: ["#eee8d5", "#586e75"],
+        page: "#e4ddc9", case: "#f5efdd", bezel: "#b7ae95", badge: "#8a8168", scan: false,
+      },
+      {
+        name: "DRACULA", screen: "#282a36", main: "#f8f8f2", info: "#8be9fd", accent: "#f1fa8c",
+        title: ["#44475a", "#f8f8f2"], status: ["#21222c", "#bd93f9"],
+        page: "#191a21", case: "#343746", bezel: "#12131a", badge: "#6272a4", scan: false,
+      },
+      {
+        name: "NORD", screen: "#2e3440", main: "#d8dee9", info: "#88c0d0", accent: "#ebcb8b",
+        title: ["#3b4252", "#eceff4"], status: ["#434c5e", "#d8dee9"],
+        page: "#242933", case: "#3b4252", bezel: "#1b1f27", badge: "#7f8ba0", scan: false,
+      },
+      {
+        name: "GRUVBOX", screen: "#282828", main: "#ebdbb2", info: "#83a598", accent: "#fabd2f",
+        title: ["#3c3836", "#ebdbb2"], status: ["#32302f", "#d5c4a1"],
+        page: "#1d2021", case: "#3c3836", bezel: "#121212", badge: "#928374", scan: false,
+      },
+      {
+        name: "COMMODORE 64", screen: "#3a34a8", main: "#b9b9ff", info: "#dcdcff", accent: "#f4f4a0",
+        title: ["#a9a6ff", "#2a2470"], status: ["#7c78d8", "#0f0d33"],
+        page: "#2a2360", case: "#c8c2a4", bezel: "#6f6b8f", badge: "#8d86c0", scan: false,
+      },
+      {
+        name: "APPLE II", screen: "#041004", main: "#4dff4d", info: "#b6ff9e", accent: "#d9ff8a",
+        title: ["#12250f", "#9dff9d"], status: ["#0d1c0b", "#6bff6b"],
+        page: "#0a0f08", case: "#d5ceb4", bezel: "#211f18", badge: "#8f8a6d", scan: true,
+      },
+      {
+        name: "WINDOWS 95", screen: "#006b6b", main: "#ffffff", info: "#c8f4ff", accent: "#fff3b8",
+        title: ["#000080", "#ffffff"], status: ["#c0c0c0", "#000000"],
+        page: "#008080", case: "#c0c0c0", bezel: "#7a7a7a", badge: "#004040", scan: false,
+      },
+      {
+        name: "BLUEPRINT", screen: "#0b2545", main: "#e9f2ff", info: "#8fd0ff", accent: "#ffd166",
+        title: ["#12365f", "#eaf4ff"], status: ["#0f2d52", "#cfe4ff"],
+        page: "#061729", case: "#123a63", bezel: "#04101d", badge: "#6a93bd", scan: true,
+      },
+      {
+        name: "COFFEE HOUSE", screen: "#1a120c", main: "#e6c9a8", info: "#d2a679", accent: "#ffd9a0",
+        title: ["#2b1d12", "#f0dcc4"], status: ["#241811", "#d9b68f"],
+        page: "#120d09", case: "#4a3524", bezel: "#0a0705", badge: "#9a7a55", scan: false,
+      },
+      {
+        name: "HOTLINE PINK", screen: "#18000f", main: "#ff7ac6", info: "#ffb3e0", accent: "#ffe066",
+        title: ["#3d0026", "#ffd0ec"], status: ["#2a001a", "#ff9ed6"],
+        page: "#100008", case: "#33101f", bezel: "#0a0006", badge: "#b05a86", scan: false,
+      },
+      {
+        name: "MONOCHROME", screen: "#d8d8d8", main: "#17171a", info: "#2b4a7a", accent: "#a3341f",
+        title: ["#17171a", "#d8d8d8"], status: ["#26262b", "#d8d8d8"],
+        page: "#141416", case: "#2b2b30", bezel: "#0d0d0f", badge: "#6d6d75", scan: false,
+      },
+    ];
+
+    function mixColour(from, to, amount) {
+      const parse = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+      const start = parse(from);
+      const end = parse(to);
+      return `#${start
+        .map((value, i) =>
+          Math.round(value + (end[i] - value) * amount)
+            .toString(16)
+            .padStart(2, "0"),
+        )
+        .join("")}`;
+    }
+
+    function applyTheme(index) {
+      const theme = THEMES[index];
+      if (!theme) {
+        return;
+      }
+      activeTheme = index;
+      TERMINAL_MAIN = theme.main;
+      TERMINAL_INFO = theme.info;
+      AMBER = theme.accent;
+      TITLE_BAR_BG = theme.title[0];
+      TITLE_BAR_TEXT = theme.title[1];
+      STATUS_BAR_BG = theme.status[0];
+      STATUS_BAR_TEXT = theme.status[1];
+      BEVEL_LIGHT = theme.bevel ? theme.bevel[0] : mixColour(theme.title[0], "#ffffff", 0.6);
+      BEVEL_DARK = theme.bevel ? theme.bevel[1] : mixColour(theme.title[0], "#000000", 0.45);
+      BRAND_TEXT = theme.brand ? theme.brand : mixColour(theme.title[0], theme.title[1], 0.55);
+      scanlines = Boolean(theme.scan);
+      const chrome = theme.shell || {
+        page: theme.page,
+        caseA: mixColour(theme.case, "#ffffff", 0.08),
+        caseB: theme.case,
+        caseC: mixColour(theme.case, "#000000", 0.18),
+        caseTop: mixColour(theme.case, "#ffffff", 0.6),
+        caseEdge: mixColour(theme.case, "#000000", 0.34),
+        bezelA: mixColour(theme.bezel, "#ffffff", 0.1),
+        bezelB: mixColour(theme.bezel, "#000000", 0.6),
+        bezelEdge: mixColour(theme.bezel, "#ffffff", 0.22),
+        badge: theme.badge,
+        ledA: mixColour(theme.accent, "#ffffff", 0.5),
+        ledB: theme.accent,
+        ledC: mixColour(theme.accent, "#000000", 0.45),
+      };
+      const root = document.documentElement;
+      if (root && root.style) {
+        const style = root.style;
+        style.setProperty("--page", chrome.page);
+        style.setProperty("--screen", theme.screen);
+        style.setProperty("--case-a", chrome.caseA);
+        style.setProperty("--case-b", chrome.caseB);
+        style.setProperty("--case-c", chrome.caseC);
+        style.setProperty("--case-top", chrome.caseTop);
+        style.setProperty("--case-edge", chrome.caseEdge);
+        style.setProperty("--bezel-a", chrome.bezelA);
+        style.setProperty("--bezel-b", chrome.bezelB);
+        style.setProperty("--bezel-edge", chrome.bezelEdge);
+        style.setProperty("--badge", chrome.badge);
+        style.setProperty("--led-a", chrome.ledA);
+        style.setProperty("--led-b", chrome.ledB);
+        style.setProperty("--led-c", chrome.ledC);
+      }
+      if (typeof localStorage !== "undefined") {
+        try {
+          localStorage.setItem("nbjat-theme", String(index));
+        } catch {
+          // storage is unavailable in some privacy modes
+        }
+      }
+      scheduleRender();
+    }
+
+    const canvas = document.getElementById("screen");
+    const ctx = canvas.getContext("2d");
 
     const gameState = {
       user: "OPERATOR",
     };
-    let currentInput = "";
+    let currentInput = [];
+    let caret = 0;
     let history = [];
+    let currentRoom = null;
     let startedAt = performance.now();
     let chatSocket = null;
+    let activeRoom = null;
+    let roomWatermark = 0;
+    let reconnectAttempt = 0;
+    let reconnectTimer = null;
+    let cursorOn = true;
+    let frameRequested = false;
+    let startupDone = false;
+    let viewOffset = 0;
+    let activeRoomKey = "";
+    const transcriptNode =
+      typeof document.createElement === "function"
+        ? document.getElementById("transcript")
+        : null;
+    const mirrorNode =
+      typeof document.createElement === "function"
+        ? document.getElementById("mirror")
+        : null;
 
     const startupLines = [
-      { text: "Loading...", row: 0, delay: 0, typeSpeed: 0, color: TERMINAL_INFO },
-      { text: "NBJAT v0.02a [READY]", row: 0, delay: 1, typeSpeed: 0.04, color: TERMINAL_INFO },
-      { text: "------------------------", row: 1, delay: 0.2, typeSpeed: 0.01, color: TERMINAL_INFO },
-      { text: "> INIT NBJAT...", row: 3, delay: 0.4, typeSpeed: 0.04, color: TERMINAL_MAIN },
-      { text: "> STATUS: ONLINE", row: 4, delay: 0.5, typeSpeed: 0.04, color: TERMINAL_MAIN },
+      { text: "NBJAT BIOS v0.02a", row: 0, delay: 0, typeSpeed: 0, color: TERMINAL_MAIN },
+      { text: "(C) 1986 GRAVITY SYSTEMS", row: 1, delay: 0.15, typeSpeed: 0.012, color: TERMINAL_INFO },
+      { text: "640K BASE MEMORY OK", row: 3, delay: 0.35, typeSpeed: 0.03, color: TERMINAL_MAIN },
+      { text: "MOUNTING VOLUME C:", row: 4, delay: 0.45, typeSpeed: 0.03, color: TERMINAL_MAIN },
+      { text: "RUN NBJAT.EXE", row: 5, delay: 0.55, typeSpeed: 0.03, color: TERMINAL_INFO },
     ];
 
     const startupSchedule = [];
@@ -95,21 +385,18 @@
     const commandDefinitions = {
       help: {
         text: [
-          "CREATE, JOIN <32-BIT NO>, SAY <TEXT>,",
-          "LEAVE, NAME <TEXT>",
+          "CREATE, JOIN <NO> [KEY], SAY <TEXT>,",
+          "LEAVE, NAME <TEXT>, WHO, COPY,",
+          "THEME 1-20",
         ],
         color: AMBER,
       },
       name: {
-        set: { user: "$arg" },
-        text: "OPERATOR REGISTERED: {user}",
+        set: "user",
+        text: ["OPERATOR REGISTERED: {user}"],
         color: TERMINAL_MAIN,
       },
     };
-
-    function displayValue(value, key) {
-      return String(value);
-    }
 
     function wrapText(text) {
       const characters = Array.from(text);
@@ -123,15 +410,118 @@
       return lines;
     }
 
-    function addResponse(text, color = TERMINAL_MAIN) {
-      const formatted = String(text).replace(/\{(\w+)\}/g, (match, key) => {
-        if (!(key in gameState)) {
-          return match;
-        }
-        return displayValue(gameState[key], key);
+    function currentText() {
+      return currentInput.join("");
+    }
+
+    function scheduleRender() {
+      if (frameRequested) {
+        return;
+      }
+      frameRequested = true;
+      requestAnimationFrame(() => {
+        frameRequested = false;
+        updateFrame();
       });
+    }
+
+    function refreshInput() {
+      cursorOn = true;
+      scheduleRender();
+    }
+
+    function insertText(text) {
+      const available = MAX_INPUT_LENGTH - currentInput.length;
+      if (available <= 0) {
+        return;
+      }
+      const cleaned = String(text).replace(/[\u0000-\u001f\u007f]+/g, " ");
+      const inserted = Array.from(cleaned).slice(0, available);
+      if (inserted.length === 0) {
+        return;
+      }
+      currentInput.splice(caret, 0, ...inserted);
+      caret += inserted.length;
+      refreshInput();
+    }
+
+    function addResponse(text, color = TERMINAL_MAIN) {
+      const formatted = String(text).replace(/\{(\w+)\}/g, (match, key) =>
+        Object.hasOwn(gameState, key) ? String(gameState[key]) : match,
+      );
       for (const line of wrapText(formatted)) {
         history.push([line, color]);
+        pushTranscript(line);
+      }
+      viewOffset = 0;
+      scheduleRender();
+    }
+
+    function clockTime(value) {
+      const at = new Date(value);
+      if (Number.isNaN(at.getTime())) {
+        return "--:--";
+      }
+      return `${String(at.getHours()).padStart(2, "0")}:${String(
+        at.getMinutes(),
+      ).padStart(2, "0")}`;
+    }
+
+    function messageLine(name, text, createdAt) {
+      return `[${clockTime(createdAt)}] ${name}: ${text}`;
+    }
+
+    function pushTranscript(line) {
+      if (!transcriptNode || typeof transcriptNode.appendChild !== "function") {
+        return;
+      }
+      if (typeof document.createElement !== "function") {
+        return;
+      }
+      const node = document.createElement("div");
+      node.textContent = line;
+      transcriptNode.appendChild(node);
+      while (transcriptNode.childElementCount > TRANSCRIPT_LIMIT) {
+        transcriptNode.removeChild(transcriptNode.firstChild);
+      }
+    }
+
+    function requestRoster() {
+      if (!chatSocket || chatSocket.readyState !== WebSocket.OPEN) {
+        addResponse(
+          activeRoom === null ? "JOIN A ROOM FIRST" : "NOT CONNECTED - RETRYING",
+          AMBER,
+        );
+        return;
+      }
+      chatSocket.send(JSON.stringify({ type: "who" }));
+    }
+
+    async function copyTranscript() {
+      const text = history.map((line) => line[0]).join("\n");
+      const clipboard =
+        typeof navigator === "undefined" ? null : navigator.clipboard;
+      if (!clipboard || !clipboard.writeText) {
+        addResponse("COPY FAILED: CLIPBOARD UNAVAILABLE", AMBER);
+        return;
+      }
+      try {
+        await clipboard.writeText(text);
+        addResponse("TRANSCRIPT COPIED", TERMINAL_INFO);
+      } catch {
+        addResponse("COPY FAILED: CLIPBOARD BLOCKED", AMBER);
+      }
+    }
+
+    function storedTheme() {
+      if (typeof localStorage === "undefined") {
+        return 0;
+      }
+      try {
+        const index = Number(localStorage.getItem("nbjat-theme"));
+        return Number.isInteger(index) && THEMES[index] ? index : 0;
+      } catch {
+        return 0;
       }
     }
 
@@ -145,7 +535,7 @@
         : null;
     }
 
-    function joinChat(value) {
+    function joinChat(value, key = "") {
       const room = normalizeRoomNumber(value);
       if (room === null) {
         addResponse("USAGE: JOIN <32-BIT NUMBER 0-4294967295>", AMBER);
@@ -156,19 +546,43 @@
         return;
       }
 
+      cancelReconnect();
       if (chatSocket) {
-        chatSocket.onclose = null;
-        chatSocket.close();
+        const previous = chatSocket;
+        chatSocket = null;
+        previous.close();
+      }
+      activeRoom = room;
+      currentRoom = null;
+      roomWatermark = 0;
+      reconnectAttempt = 0;
+      addResponse(`CONNECTING TO ROOM ${room}...`, TERMINAL_INFO);
+      connect();
+    }
+
+    function connect() {
+      const room = activeRoom;
+      if (room === null) {
+        return;
       }
       const protocol = location.protocol === "https:" ? "wss:" : "ws:";
       const socket = new WebSocket(`${protocol}//${location.host}/chat`);
+      let opened = false;
       chatSocket = socket;
       socket.addEventListener("open", () => {
+        opened = true;
         if (chatSocket !== socket) {
           socket.close();
           return;
         }
-        socket.send(JSON.stringify({ type: "join", room, name: gameState.user }));
+        socket.send(
+          JSON.stringify({
+            type: "join",
+            room,
+            name: gameState.user,
+            key: activeRoomKey,
+          }),
+        );
       });
       socket.addEventListener("message", (event) => {
         if (chatSocket !== socket) {
@@ -181,30 +595,102 @@
           addResponse("CHAT ERROR: INVALID SERVER RESPONSE", AMBER);
           return;
         }
-        if (message.type === "joined") {
-          addResponse(`CONNECTED TO ROOM ${room}`);
+        if (message.type === "hello") {
+          if (message.protocol !== PROTOCOL_VERSION) {
+            addResponse(
+              `PROTOCOL MISMATCH: SERVER ${message.protocol}, CLIENT ${PROTOCOL_VERSION}`,
+              AMBER,
+            );
+          }
+        } else if (message.type === "joined") {
+          const reconnected = reconnectAttempt > 0;
+          reconnectAttempt = 0;
+          currentRoom = room;
+          addResponse(
+            reconnected
+              ? `RECONNECTED TO ROOM ${room}`
+              : `CONNECTED TO ROOM ${room}`,
+          );
+          if (roomWatermark > 0) {
+            socket.send(JSON.stringify({ type: "since", id: roomWatermark }));
+          }
         } else if (message.type === "history" && Array.isArray(message.messages)) {
           for (const item of message.messages) {
-            addResponse(`[${item.name}] ${item.text}`, TERMINAL_INFO);
+            if (typeof item.id === "number" && item.id <= roomWatermark) {
+              continue;
+            }
+            addResponse(
+              messageLine(item.name, item.text, item.createdAt),
+              TERMINAL_INFO,
+            );
+            if (typeof item.id === "number") {
+              roomWatermark = item.id;
+            }
           }
         } else if (message.type === "message") {
-          addResponse(`[${message.name}] ${message.text}`);
+          if (typeof message.id === "number" && message.id <= roomWatermark) {
+            return;
+          }
+          if (typeof message.id === "number") {
+            roomWatermark = message.id;
+          }
+          addResponse(messageLine(message.name, message.text, message.createdAt));
+        } else if (message.type === "system") {
+          addResponse(`-- ${message.text}`, TERMINAL_INFO);
+        } else if (message.type === "roster") {
+          const members = Array.isArray(message.members) ? message.members : [];
+          addResponse(
+            members.length
+              ? `IN ROOM ${message.room}: ${members.join(", ")}`
+              : "NOBODY ELSE HERE",
+            TERMINAL_INFO,
+          );
         } else if (message.type === "error") {
           addResponse(`CHAT ERROR: ${message.message}`, AMBER);
         }
       });
       socket.addEventListener("close", () => {
-        if (chatSocket === socket) {
-          chatSocket = null;
-          addResponse("CHAT DISCONNECTED", AMBER);
+        if (chatSocket !== socket) {
+          return;
         }
+        chatSocket = null;
+        currentRoom = null;
+        addResponse(
+          opened ? "CHAT DISCONNECTED" : "CHAT CONNECTION FAILED",
+          AMBER,
+        );
+        scheduleReconnect();
       });
-      socket.addEventListener("error", () => {
-        if (chatSocket === socket) {
-          addResponse("CHAT CONNECTION FAILED", AMBER);
-        }
-      });
-      addResponse(`CONNECTING TO ROOM ${room}...`, TERMINAL_INFO);
+    }
+
+    function nextReconnectDelay() {
+      const base = Math.min(
+        RECONNECT_MAX_MS,
+        RECONNECT_BASE_MS * 2 ** reconnectAttempt,
+      );
+      reconnectAttempt += 1;
+      const jitter = base * RECONNECT_JITTER * (Math.random() * 2 - 1);
+      return Math.max(250, Math.round(base + jitter));
+    }
+
+    function scheduleReconnect() {
+      if (activeRoom === null || reconnectTimer !== null) {
+        return;
+      }
+      const delay = nextReconnectDelay();
+      const seconds = Math.max(1, Math.round(delay / 1000));
+      addResponse(`RECONNECTING IN ${seconds}S`, TERMINAL_INFO);
+      reconnectTimer = setTimeout(() => {
+        reconnectTimer = null;
+        connect();
+      }, delay);
+    }
+
+    function cancelReconnect() {
+      if (reconnectTimer !== null) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
     }
 
     async function createChatRoom() {
@@ -221,9 +707,15 @@
           addResponse("ROOM CREATION FAILED: INVALID SERVER RESPONSE", AMBER);
           return;
         }
+        const key = typeof result.key === "string" ? result.key : "";
         addResponse(`NEW ROOM NUMBER: ${room}`, TERMINAL_MAIN);
-        addResponse("SHARE THIS NUMBER TO INVITE PEOPLE", TERMINAL_INFO);
-        joinChat(room);
+        if (key) {
+          addResponse(`ROOM KEY: ${key}`, TERMINAL_MAIN);
+          addResponse("JOIN <NUMBER> <KEY> TO ENTER", TERMINAL_INFO);
+        } else {
+          addResponse("SHARE THIS NUMBER TO INVITE PEOPLE", TERMINAL_INFO);
+        }
+        joinChat(room, key);
       } catch {
         addResponse("ROOM CREATION FAILED: SERVER UNAVAILABLE", AMBER);
       }
@@ -231,7 +723,10 @@
 
     function sendChatMessage(text) {
       if (!chatSocket || chatSocket.readyState !== WebSocket.OPEN) {
-        addResponse("JOIN A ROOM FIRST", AMBER);
+        addResponse(
+          activeRoom === null ? "JOIN A ROOM FIRST" : "NOT CONNECTED - RETRYING",
+          AMBER,
+        );
         return;
       }
       if (!text.trim()) {
@@ -244,12 +739,46 @@
     function runCommand(command) {
       const [, baseCommand, arg] = /^(\S+)(?:\s+([\s\S]*))?$/.exec(command.trim());
       const normalizedCommand = baseCommand.toLowerCase();
+      if (normalizedCommand === "theme") {
+        if (arg === undefined) {
+          addResponse(
+            `THEME ${String(activeTheme + 1).padStart(2, "0")}/${THEMES.length} ${THEMES[activeTheme].name}`,
+            TERMINAL_INFO,
+          );
+          for (let i = 0; i < THEMES.length; i += 2) {
+            const left = `${String(i + 1).padStart(2, "0")} ${THEMES[i].name}`;
+            const right = THEMES[i + 1]
+              ? `${String(i + 2).padStart(2, "0")} ${THEMES[i + 1].name}`
+              : "";
+            addResponse(right ? `${left.padEnd(20)}${right}` : left, TERMINAL_MAIN);
+          }
+          addResponse(`THEME <1-${THEMES.length}> TO SWITCH`, TERMINAL_INFO);
+          return;
+        }
+        const index = Number(arg) - 1;
+        if (!/^\d{1,2}$/.test(arg) || !THEMES[index]) {
+          addResponse(`USAGE: THEME <1-${THEMES.length}>`, AMBER);
+          return;
+        }
+        applyTheme(index);
+        addResponse(`THEME: ${THEMES[index].name}`, TERMINAL_INFO);
+        return;
+      }
       if (normalizedCommand === "join") {
         if (!arg) {
-          addResponse("USAGE: JOIN <32-BIT NUMBER>", AMBER);
-        } else {
-          joinChat(arg.trim());
+          addResponse("USAGE: JOIN <32-BIT NUMBER> [ROOM KEY]", AMBER);
+          return;
         }
+        const [roomArg, keyArg] = arg.trim().split(/\s+/);
+        joinChat(roomArg, keyArg);
+        return;
+      }
+      if (normalizedCommand === "who") {
+        requestRoster();
+        return;
+      }
+      if (normalizedCommand === "copy") {
+        copyTranscript();
         return;
       }
       if (normalizedCommand === "create") {
@@ -265,94 +794,166 @@
         return;
       }
       if (normalizedCommand === "leave") {
-        if (chatSocket) {
+        if (chatSocket || activeRoom !== null || reconnectTimer !== null) {
           const socket = chatSocket;
+          activeRoom = null;
           chatSocket = null;
-          socket.onclose = null;
-          socket.close();
+          currentRoom = null;
+          roomWatermark = 0;
+          reconnectAttempt = 0;
+          cancelReconnect();
+          if (socket) {
+            socket.close();
+          }
           addResponse("LEFT CHAT ROOM");
         } else {
           addResponse("NOT IN A CHAT ROOM", AMBER);
         }
         return;
       }
-      const entry = commandDefinitions[normalizedCommand];
+      const entry = Object.hasOwn(commandDefinitions, normalizedCommand)
+        ? commandDefinitions[normalizedCommand]
+        : null;
       if (!entry) {
         addResponse(`UNKNOWN CMD: '${command}'`, AMBER);
         return;
       }
 
       if (entry.set) {
-        for (const [variable, newValue] of Object.entries(entry.set)) {
-          if (newValue === "$arg") {
-            if (arg === undefined || arg === null) {
-              addResponse(`USAGE: ${baseCommand.toUpperCase()} <VALUE>`, AMBER);
-              return;
-            }
-            gameState[variable] = arg;
-          } else {
-            gameState[variable] = newValue;
-          }
+        if (arg === undefined) {
+          addResponse(`USAGE: ${baseCommand.toUpperCase()} <VALUE>`, AMBER);
+          return;
         }
+        gameState[entry.set] = arg;
       }
 
-      if (entry.text) {
-        const lines = Array.isArray(entry.text) ? entry.text : [entry.text];
-        for (const line of lines) {
-          addResponse(line, entry.color || TERMINAL_MAIN);
-        }
+      for (const line of entry.text) {
+        addResponse(line, entry.color);
       }
     }
 
     function handleKey(event) {
-      if (event.key === "Backspace") {
+      if (event.isComposing) {
+        return;
+      }
+      const key = event.key;
+      if (key === "PageUp" || key === "PageDown") {
         event.preventDefault();
-        currentInput = Array.from(currentInput).slice(0, -1).join("");
-      } else if (event.key === "Enter") {
+        viewOffset = Math.max(
+          0,
+          viewOffset + (key === "PageUp" ? MAX_ROWS - 2 : -(MAX_ROWS - 2)),
+        );
+        cursorOn = true;
+        scheduleRender();
+        return;
+      }
+      if (key === "Backspace") {
         event.preventDefault();
-        for (const line of wrapText(`> ${currentInput}`)) {
+        if (caret > 0) {
+          currentInput.splice(caret - 1, 1);
+          caret -= 1;
+          refreshInput();
+        }
+      } else if (key === "Delete") {
+        event.preventDefault();
+        if (caret < currentInput.length) {
+          currentInput.splice(caret, 1);
+          refreshInput();
+        }
+      } else if (key === "ArrowLeft") {
+        event.preventDefault();
+        caret = Math.max(0, caret - 1);
+        refreshInput();
+      } else if (key === "ArrowRight") {
+        event.preventDefault();
+        caret = Math.min(currentInput.length, caret + 1);
+        refreshInput();
+      } else if (key === "Home") {
+        event.preventDefault();
+        caret = 0;
+        refreshInput();
+      } else if (key === "End") {
+        event.preventDefault();
+        caret = currentInput.length;
+        refreshInput();
+      } else if (key === "Enter") {
+        event.preventDefault();
+        for (const line of wrapText(PROMPT + currentText())) {
           history.push([line, TERMINAL_MAIN]);
         }
-        const command = currentInput.trim();
-        currentInput = "";
+        const command = currentText().trim();
+        currentInput = [];
+        caret = 0;
+        scheduleRender();
         if (command) {
           runCommand(command);
         }
-      } else if (!event.ctrlKey && !event.metaKey && !event.altKey && Array.from(event.key).length === 1) {
-        currentInput += event.key;
+      } else if (
+        event.ctrlKey &&
+        !event.altKey &&
+        !event.metaKey &&
+        (key === "u" || key === "U")
+      ) {
+        event.preventDefault();
+        currentInput = [];
+        caret = 0;
+        refreshInput();
+      } else if (
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.altKey &&
+        Array.from(key).length === 1
+      ) {
+        event.preventDefault();
+        insertText(key);
       }
     }
 
-    function drawText(ctx, text, x, y, color, size = FONT_SIZE) {
+    function handlePaste(event) {
+      const clipboard = event.clipboardData;
+      if (!clipboard) {
+        return;
+      }
+      const text = clipboard.getData("text/plain");
+      if (text) {
+        event.preventDefault();
+        insertText(text);
+      }
+    }
+
+    function drawText(text, x, y, color, size = FONT_SIZE) {
       ctx.fillStyle = color;
       ctx.font = `${size}px monospace`;
       ctx.textAlign = "left";
       ctx.fillText(text, x, y);
     }
 
-    function drawRows(ctx, rows, cursor) {
-      const scrollOffset = Math.max(0, rows.length - MAX_ROWS);
+    function drawRows(rows, cursor) {
+      const maxOffset = Math.max(0, rows.length - MAX_ROWS);
+      if (viewOffset > maxOffset) {
+        viewOffset = maxOffset;
+      }
+      const scrollOffset = Math.max(0, maxOffset - viewOffset);
       for (let i = scrollOffset; i < rows.length; i += 1) {
         const visibleRow = i - scrollOffset;
         const [text, color] = rows[i] || ["", TERMINAL_MAIN];
         if (text) {
           drawText(
-            ctx,
             text,
             MARGIN,
-            MARGIN + FONT_SIZE + visibleRow * LINE_HEIGHT,
+            CONTENT_TOP + FONT_SIZE + visibleRow * LINE_HEIGHT,
             color,
           );
         }
       }
 
-      if (cursor) {
+      if (cursor && viewOffset === 0) {
         const visibleRow = cursor.row - scrollOffset;
         if (visibleRow >= 0 && visibleRow < MAX_ROWS) {
           const charWidth = Math.floor(FONT_SIZE * 0.6);
           const x = MARGIN + cursor.col * charWidth;
-          const y = MARGIN + visibleRow * LINE_HEIGHT + 2;
-          if (Math.floor(Date.now() / 500) % 2 === 0) {
+          const y = CONTENT_TOP + visibleRow * LINE_HEIGHT + 2;
+          if (cursorOn) {
             ctx.fillStyle = TERMINAL_MAIN;
             ctx.fillRect(x, y, charWidth, FONT_SIZE);
           }
@@ -366,27 +967,71 @@
         startRow += 1;
       }
 
-      const promptLines = wrapText(`> ${currentInput}`);
+      const promptText = PROMPT + currentText();
+      const promptLines = wrapText(promptText);
       for (let i = 0; i < promptLines.length; i += 1) {
         rows[startRow + i] = [promptLines[i], TERMINAL_MAIN];
       }
 
-      const lastLine = promptLines[promptLines.length - 1];
-      let cursorRow = startRow + promptLines.length - 1;
-      let cursorCol = Array.from(lastLine).length;
-      if (cursorCol >= MAX_COLS) {
-        cursorRow += 1;
-        cursorCol = 0;
-      }
+      const caretOffset = Math.min(
+        Array.from(promptText).length,
+        PROMPT_PREFIX + caret,
+      );
+      const cursorRow = startRow + Math.floor(caretOffset / MAX_COLS);
+      const cursorCol = caretOffset % MAX_COLS;
       while (rows.length <= cursorRow) {
         rows.push(["", TERMINAL_MAIN]);
       }
       return { row: cursorRow, col: cursorCol };
     }
 
+    function drawTitleBar() {
+      const width = canvas.width;
+      const left = 4;
+      const barWidth = width - left * 2;
+      ctx.fillStyle = TITLE_BAR_BG;
+      ctx.fillRect(left, 4, barWidth, TITLE_BAR_HEIGHT);
+      ctx.fillStyle = BEVEL_LIGHT;
+      ctx.fillRect(left, 4, barWidth, 1);
+      ctx.fillStyle = BEVEL_DARK;
+      ctx.fillRect(left, 4 + TITLE_BAR_HEIGHT - 1, barWidth, 1);
+      drawText("NBJAT v0.02a", MARGIN, 13, TITLE_BAR_TEXT, 9);
+      const brand = "GRAVITY SYSTEMS";
+      ctx.font = "8px monospace";
+      ctx.textAlign = "left";
+      ctx.fillStyle = BRAND_TEXT;
+      ctx.fillText(brand, width - MARGIN - ctx.measureText(brand).width, 13);
+    }
+
+    function drawStatusBar() {
+      const width = canvas.width;
+      const left = 4;
+      const barWidth = width - left * 2;
+      const top = canvas.height - 4 - STATUS_BAR_HEIGHT;
+      ctx.fillStyle = STATUS_BAR_BG;
+      ctx.fillRect(left, top, barWidth, STATUS_BAR_HEIGHT);
+      ctx.fillStyle = BEVEL_LIGHT;
+      ctx.fillRect(left, top, barWidth, 1);
+      const online =
+        chatSocket !== null && chatSocket.readyState === WebSocket.OPEN;
+      const shownRoom = currentRoom ?? activeRoom;
+      const room = shownRoom === null ? "NO ROOM" : `ROOM ${shownRoom}`;
+      const scrolled = viewOffset > 0 ? `  -${viewOffset}` : "";
+      drawText(
+        `${online ? "ONLINE" : "OFFLINE"}  ${room}${scrolled}`,
+        MARGIN,
+        top + 9,
+        STATUS_BAR_TEXT,
+        8,
+      );
+      const user = gameState.user;
+      ctx.font = "8px monospace";
+      ctx.textAlign = "left";
+      ctx.fillStyle = STATUS_BAR_TEXT;
+      ctx.fillText(user, width - MARGIN - ctx.measureText(user).width, top + 9);
+    }
+
     function updateFrame() {
-      const canvas = document.getElementById("screen");
-      const ctx = canvas.getContext("2d");
       ctx.imageSmoothingEnabled = false;
       ctx.clearRect(0, 0, canvas.width, canvas.height);
 
@@ -412,16 +1057,52 @@
       }
 
       const finalLine = startupSchedule[startupSchedule.length - 1];
-      if (elapsed - finalLine.startAt >= finalLine.duration) {
+      const introDone = elapsed - finalLine.startAt >= finalLine.duration;
+      if (introDone) {
+        startupDone = true;
         cursor = makePromptRows(lastRow + 2, rows);
       }
 
-      drawRows(ctx, rows, cursor);
-      requestAnimationFrame(updateFrame);
+      drawRows(rows, cursor);
+      drawTitleBar();
+      drawStatusBar();
+      if (scanlines) {
+        ctx.fillStyle = "rgba(0, 0, 0, 0.22)";
+        for (let y = 0; y < canvas.height; y += 2) {
+          ctx.fillRect(0, y, canvas.width, 1);
+        }
+      }
+      if (!introDone) {
+        scheduleRender();
+      }
     }
 
     document.addEventListener("keydown", handleKey);
-    requestAnimationFrame(updateFrame);
+    document.addEventListener("paste", handlePaste);
+    if (mirrorNode && typeof mirrorNode.addEventListener === "function") {
+      mirrorNode.addEventListener("input", () => {
+        if (mirrorNode.value) {
+          insertText(mirrorNode.value);
+          mirrorNode.value = "";
+        }
+      });
+    }
+    if (canvas && typeof canvas.addEventListener === "function") {
+      canvas.addEventListener("pointerdown", () => {
+        if (mirrorNode && typeof mirrorNode.focus === "function") {
+          mirrorNode.focus();
+        }
+      });
+    }
+    setInterval(() => {
+      if (!startupDone) {
+        return;
+      }
+      cursorOn = !cursorOn;
+      scheduleRender();
+    }, CURSOR_BLINK_MS);
+    applyTheme(storedTheme());
+    scheduleRender();
   </script>
 </body>
 </html>
