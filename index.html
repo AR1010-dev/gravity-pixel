@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src 'none'; connect-src 'self' http: https: ws: wss:;">
-  <title>NBJAT v0.02c</title>
+  <title>NBJAT v0.02d</title>
   <style>
     :root {
       color-scheme: dark;
@@ -109,6 +109,75 @@
       white-space: nowrap;
       border: 0;
     }
+
+    .mobile-controls {
+      display: none;
+      gap: 6px;
+      align-items: stretch;
+      flex-wrap: wrap;
+    }
+
+    .mobile-controls input,
+    .mobile-controls button,
+    .mobile-controls select {
+      box-sizing: border-box;
+      min-height: 40px;
+      border: 1px solid var(--case-edge);
+      border-radius: 4px;
+      padding: 7px 9px;
+      background: var(--screen);
+      color: var(--main, #aaaaaa);
+      font: 14px "Courier New", monospace;
+    }
+
+    .mobile-controls input {
+      flex: 1 1 100%;
+      min-width: 0;
+    }
+
+    .mobile-controls button,
+    .mobile-controls select {
+      flex: 1 1 auto;
+    }
+
+    .mobile-controls button:focus-visible,
+    .mobile-controls input:focus-visible,
+    .mobile-controls select:focus-visible {
+      outline: 2px solid currentColor;
+      outline-offset: 2px;
+    }
+
+    @media (max-width: 640px), (pointer: coarse) {
+      html,
+      body {
+        height: auto;
+        min-height: 100%;
+        overflow: auto;
+      }
+
+      body {
+        align-items: flex-start;
+        padding: max(8px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right))
+          max(8px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left));
+      }
+
+      .pc {
+        width: min(100%, 520px);
+        margin: auto;
+      }
+
+      .mobile-controls {
+        display: flex;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *,
+      *::before,
+      *::after {
+        scroll-behavior: auto !important;
+      }
+    }
   </style>
 </head>
 <body>
@@ -119,6 +188,18 @@
     <div class="badge"><span>NBJAT-286</span><span class="led"></span></div>
     <div id="transcript" class="sr-only" role="log" aria-live="polite" aria-label="Chat transcript"></div>
     <input id="mirror" class="sr-only" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Message input" />
+    <div class="mobile-controls" aria-label="Touch controls">
+      <label class="sr-only" for="mobile-command">Command or message</label>
+      <input id="mobile-command" type="text" maxlength="500" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Type a command or message" />
+      <button id="mobile-run" type="button">RUN / SEND</button>
+      <label class="sr-only" for="mobile-room">Room number</label>
+      <input id="mobile-room" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="10" placeholder="Room number" />
+      <button id="mobile-join" type="button">JOIN ROOM</button>
+      <button id="mobile-create" type="button">CREATE ROOM</button>
+      <button id="mobile-leave" type="button">LEAVE</button>
+      <label class="sr-only" for="mobile-theme">Color theme</label>
+      <select id="mobile-theme" aria-label="Color theme"></select>
+    </div>
   </div>
   <script>
     "use strict";
@@ -292,6 +373,9 @@
       BEVEL_DARK = theme.bevel ? theme.bevel[1] : mixColour(theme.title[0], "#000000", 0.45);
       BRAND_TEXT = theme.brand ? theme.brand : mixColour(theme.title[0], theme.title[1], 0.55);
       scanlines = Boolean(theme.scan);
+      if (mobileThemeNode && mobileThemeNode !== canvas) {
+        mobileThemeNode.value = String(index);
+      }
       const chrome = theme.shell || {
         page: theme.page,
         caseA: mixColour(theme.case, "#ffffff", 0.08),
@@ -312,6 +396,7 @@
         const style = root.style;
         style.setProperty("--page", chrome.page);
         style.setProperty("--screen", theme.screen);
+        style.setProperty("--main", theme.main);
         style.setProperty("--case-a", chrome.caseA);
         style.setProperty("--case-b", chrome.caseB);
         style.setProperty("--case-c", chrome.caseC);
@@ -339,10 +424,16 @@
     const ctx = canvas.getContext("2d");
 
     const gameState = {
-      user: "OPERATOR",
+      user: loadDisplayName(),
     };
+    let connectedName = gameState.user;
     let currentInput = [];
     let caret = 0;
+    let commandHistory = [];
+    let commandHistoryIndex = 0;
+    let commandHistoryDraft = "";
+    let tabMatches = [];
+    let tabMatchIndex = 0;
     let history = [];
     let currentRoom = null;
     let startedAt = performance.now();
@@ -370,6 +461,18 @@
       typeof document.createElement === "function"
         ? document.getElementById("mirror")
         : null;
+    const mobileCommandNode = document.getElementById("mobile-command");
+    const mobileRunNode = document.getElementById("mobile-run");
+    const mobileRoomNode = document.getElementById("mobile-room");
+    const mobileJoinNode = document.getElementById("mobile-join");
+    const mobileCreateNode = document.getElementById("mobile-create");
+    const mobileLeaveNode = document.getElementById("mobile-leave");
+    const mobileThemeNode = document.getElementById("mobile-theme");
+    const COMMANDS = [
+      "CLEAR", "COPY", "CREATE", "DIRECTORY", "EXPORT", "HELP", "HOST", "JOIN",
+      "LEAVE", "NAME", "RECONNECT", "SAY", "SEARCH", "SERVER", "SERVERS",
+      "SETTINGS", "STATUS", "THEME", "VERSION", "WHO",
+    ];
 
     const startupLines = [
       { text: "NBJAT BIOS v0.02a", row: 0, delay: 0, typeSpeed: 0, color: TERMINAL_MAIN },
@@ -439,6 +542,7 @@
     }
 
     function insertText(text) {
+      tabMatches = [];
       const available = MAX_INPUT_LENGTH - currentInput.length;
       if (available <= 0) {
         return;
@@ -521,6 +625,93 @@
       }
     }
 
+    function exportTranscript(format = "text") {
+      if (typeof document.createElement !== "function" || typeof Blob === "undefined") {
+        addResponse("EXPORT FAILED: DOWNLOADS UNAVAILABLE", AMBER);
+        return;
+      }
+      const entries = history.map(([text]) => text);
+      const content = format === "json"
+        ? JSON.stringify(entries.map((text) => ({ text })), null, 2)
+        : entries.join("\n");
+      const blob = new Blob([content], {
+        type: format === "json" ? "application/json" : "text/plain",
+      });
+      const urlApi = typeof URL !== "undefined" ? URL : null;
+      if (!urlApi || typeof urlApi.createObjectURL !== "function") {
+        addResponse("EXPORT FAILED: DOWNLOADS UNAVAILABLE", AMBER);
+        return;
+      }
+      const link = document.createElement("a");
+      if (!link || typeof link.click !== "function") {
+        addResponse("EXPORT FAILED: DOWNLOADS UNAVAILABLE", AMBER);
+        return;
+      }
+      const url = urlApi.createObjectURL(blob);
+      link.href = url;
+      link.download = `nbjat-transcript.${format === "json" ? "json" : "txt"}`;
+      link.click();
+      urlApi.revokeObjectURL(url);
+      addResponse(`TRANSCRIPT EXPORTED AS ${format.toUpperCase()}`, TERMINAL_INFO);
+    }
+
+    function rememberCommand(command) {
+      if (commandHistory[commandHistory.length - 1] !== command) {
+        commandHistory.push(command);
+        if (commandHistory.length > 50) {
+          commandHistory.shift();
+        }
+      }
+      commandHistoryIndex = commandHistory.length;
+      commandHistoryDraft = "";
+    }
+
+    function submitCommand(command) {
+      const text = String(command).trim();
+      if (!text) {
+        return;
+      }
+      for (const line of wrapText(PROMPT + text)) {
+        history.push([line, TERMINAL_MAIN]);
+      }
+      rememberCommand(text);
+      currentInput = [];
+      caret = 0;
+      tabMatches = [];
+      scheduleRender();
+      runCommand(text);
+    }
+
+    function submitMobileCommand() {
+      if (!mobileCommandNode || mobileCommandNode === canvas) {
+        return;
+      }
+      const text = mobileCommandNode.value.trim();
+      mobileCommandNode.value = "";
+      if (!text) {
+        return;
+      }
+      const command = text.replace(/^\//, "").split(/\s/, 1)[0].toLowerCase();
+      if (text.startsWith("/") || COMMANDS.includes(command.toUpperCase())) {
+        submitCommand(text);
+      } else if (activeRoom !== null) {
+        sendChatMessage(text);
+      } else {
+        submitCommand(text);
+      }
+    }
+
+    function joinMobileRoom() {
+      if (!mobileRoomNode || mobileRoomNode === canvas) {
+        return;
+      }
+      const room = mobileRoomNode.value.trim();
+      if (room) {
+        mobileRoomNode.value = "";
+        joinChat(room);
+      }
+    }
+
     function storedTheme() {
       if (typeof localStorage === "undefined") {
         return 0;
@@ -530,6 +721,62 @@
         return Number.isInteger(index) && THEMES[index] ? index : 0;
       } catch {
         return 0;
+      }
+    }
+
+    function sanitizeDisplayName(value) {
+      if (typeof value !== "string") {
+        return "";
+      }
+      const cleaned = value
+        .replace(/[\p{Cc}\p{Cf}\p{Cs}]/gu, "")
+        .replace(/\s+/g, " ")
+        .trim();
+      return Array.from(cleaned).slice(0, 20).join("");
+    }
+
+    function generatedDisplayName() {
+      const adjectives = [
+        "AMBER", "COSMIC", "PIXEL", "SOLAR", "QUIET", "NIMBLE", "VELVET",
+        "NEON", "MOSSY", "LUNAR", "COPPER", "CRIMSON",
+      ];
+      const creatures = [
+        "BADGER", "COMET", "OTTER", "ROBOT", "RAVEN", "MOTH", "FOX",
+        "PANDA", "GECKO", "ORBIT", "WHALE", "WREN",
+      ];
+      const pick = (items) => items[Math.floor(Math.random() * items.length)];
+      return `${pick(adjectives)} ${pick(creatures)} ${Math.floor(Math.random() * 90) + 10}`;
+    }
+
+    function loadDisplayName() {
+      if (typeof localStorage !== "undefined") {
+        try {
+          const stored = sanitizeDisplayName(localStorage.getItem("nbjat-name") || "");
+          if (stored) {
+            return stored;
+          }
+        } catch {
+          // storage is unavailable in some privacy modes
+        }
+      }
+      const name = generatedDisplayName();
+      try {
+        if (typeof localStorage !== "undefined") {
+          localStorage.setItem("nbjat-name", name);
+        }
+      } catch {
+        // storage is unavailable in some privacy modes
+      }
+      return name;
+    }
+
+    function saveDisplayName(name) {
+      try {
+        if (typeof localStorage !== "undefined") {
+          localStorage.setItem("nbjat-name", name);
+        }
+      } catch {
+        // storage is unavailable in some privacy modes
       }
     }
 
@@ -611,6 +858,7 @@
       }
       activeRoom = room;
       currentRoom = null;
+      activeRoomKey = key;
       roomWatermark = 0;
       reconnectAttempt = 0;
       addResponse(`CONNECTING TO ROOM ${room}...`, TERMINAL_INFO);
@@ -626,6 +874,7 @@
       const protocol = serverUrl.protocol === "https:" ? "wss:" : "ws:";
       const socket = new WebSocket(`${protocol}//${serverUrl.host}/chat`);
       let opened = false;
+      let joiningName = gameState.user;
       chatSocket = socket;
       socket.addEventListener("open", () => {
         opened = true;
@@ -637,7 +886,7 @@
           JSON.stringify({
             type: "join",
             room,
-            name: gameState.user,
+            name: joiningName = gameState.user,
             key: activeRoomKey,
           }),
         );
@@ -664,6 +913,13 @@
           const reconnected = reconnectAttempt > 0;
           reconnectAttempt = 0;
           currentRoom = room;
+          connectedName = joiningName;
+          if (gameState.user !== connectedName) {
+            socket.send(JSON.stringify({ type: "rename", name: gameState.user }));
+          }
+          if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+            navigator.vibrate(12);
+          }
           addResponse(
             reconnected
               ? `RECONNECTED TO ROOM ${room}`
@@ -705,6 +961,18 @@
           );
         } else if (message.type === "error") {
           addResponse(`CHAT ERROR: ${message.message}`, AMBER);
+          if (currentRoom === null) {
+            activeRoom = null;
+            chatSocket = null;
+            cancelReconnect();
+            socket.close();
+          } else if (String(message.message).startsWith("Display name")) {
+            gameState.user = connectedName;
+            saveDisplayName(connectedName);
+          }
+        } else if (message.type === "renamed") {
+          connectedName = message.name;
+          addResponse(`DISPLAY NAME UPDATED: ${connectedName}`, TERMINAL_INFO);
         }
       });
       socket.addEventListener("close", () => {
@@ -837,24 +1105,129 @@
         return;
       }
       chatSocket.send(JSON.stringify({ type: "message", text }));
+      if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+        navigator.vibrate(8);
+      }
     }
 
     function runCommand(command) {
-      const [, baseCommand, arg] = /^(\S+)(?:\s+([\s\S]*))?$/.exec(command.trim());
+      const normalized = command.trim().replace(/^\/(?=\S)/, "");
+      const parsed = /^(\S+)(?:\s+([\s\S]*))?$/.exec(normalized);
+      if (!parsed) {
+        return;
+      }
+      const [, baseCommand, arg] = parsed;
       const normalizedCommand = baseCommand.toLowerCase();
       if (normalizedCommand === "clear") {
-        if (arg) {
-          addResponse("USAGE: CLEAR", AMBER);
+        if (arg !== undefined) {
+          if (arg.toLowerCase() !== "yes") {
+            addResponse("USAGE: CLEAR [YES]", AMBER);
+            return;
+          }
+          history = [];
+          viewOffset = 0;
+          if (transcriptNode && transcriptNode !== canvas) {
+            while (transcriptNode.firstChild) {
+              transcriptNode.removeChild(transcriptNode.firstChild);
+            }
+          }
+          addResponse("SCREEN CLEARED", TERMINAL_INFO);
           return;
         }
-        history = [];
-        viewOffset = 0;
-        if (transcriptNode) {
-          while (transcriptNode.firstChild) {
-            transcriptNode.removeChild(transcriptNode.firstChild);
+        addResponse("CLEAR SCREEN? TYPE CLEAR YES TO CONFIRM", AMBER);
+        return;
+      }
+      if (normalizedCommand === "help") {
+        const topic = (arg || "main").toLowerCase();
+        const pages = {
+          main: [
+            "HELP CHAT: CREATE JOIN SAY WHO LEAVE",
+            "HELP IDENTITY: NAME SETTINGS",
+            "HELP SCREEN: SEARCH EXPORT COPY CLEAR",
+            "HELP SYSTEM: SERVER DIRECTORY SERVERS THEME",
+            "PREFIX COMMANDS WITH / TO USE CHAT-STYLE ALIASES.",
+          ],
+          chat: [
+            "CREATE - MAKE A ROOM; JOIN <NO> [KEY]",
+            "SAY <TEXT> - SEND; WHO - LIST MEMBERS",
+            "LEAVE - DISCONNECT; RECONNECT - RETRY",
+            "UP/DOWN BROWSE COMMAND HISTORY; TAB COMPLETES.",
+          ],
+          identity: [
+            `NAME: ${gameState.user}`,
+            "NAME <TEXT> SETS YOUR ROOM DISPLAY NAME.",
+            "NAME RANDOM GENERATES AND SAVES A NEW NAME.",
+            "NAMES ARE LIMITED TO 20 CHARACTERS; CONTROL CHARACTERS ARE REMOVED.",
+          ],
+          screen: [
+            "SEARCH <TEXT> FINDS MATCHES IN LOCAL TRANSCRIPT.",
+            "EXPORT [JSON] DOWNLOADS THE LOCAL TRANSCRIPT.",
+            "COPY SENDS THE VISIBLE TRANSCRIPT TO CLIPBOARD.",
+            "CLEAR REQUIRES CLEAR YES TO CONFIRM.",
+          ],
+          system: [
+            "SERVER <ORIGIN> SELECTS A CHAT SERVER.",
+            "DIRECTORY <ORIGIN> SELECTS A SERVER DIRECTORY.",
+            "SERVERS LISTS DIRECTORY ENTRIES; THEME <1-20> CHANGES COLORS.",
+          ],
+        };
+        if (!Object.hasOwn(pages, topic)) {
+          addResponse("HELP TOPICS: CHAT IDENTITY SCREEN SYSTEM", AMBER);
+          return;
+        }
+        for (const line of pages[topic]) {
+          addResponse(line, TERMINAL_INFO);
+        }
+        return;
+      }
+      if (normalizedCommand === "name") {
+        if (arg === undefined) {
+          addResponse(`NAME: ${gameState.user}`, TERMINAL_INFO);
+          addResponse("NAME <TEXT> OR NAME RANDOM", AMBER);
+          return;
+        }
+        const requestedName = arg.trim().toLowerCase() === "random"
+          ? generatedDisplayName()
+          : sanitizeDisplayName(arg);
+        if (!requestedName) {
+          addResponse("NAME MUST CONTAIN VISIBLE CHARACTERS", AMBER);
+          return;
+        }
+        gameState.user = requestedName;
+        saveDisplayName(requestedName);
+        addResponse(`NAME SAVED: ${requestedName}`, TERMINAL_INFO);
+        if (activeRoom !== null) {
+          if (
+            currentRoom !== null &&
+            chatSocket &&
+            chatSocket.readyState === WebSocket.OPEN
+          ) {
+            chatSocket.send(JSON.stringify({ type: "rename", name: requestedName }));
           }
         }
-        addResponse("SCREEN CLEARED", TERMINAL_INFO);
+        return;
+      }
+      if (normalizedCommand === "search") {
+        const query = (arg || "").trim();
+        if (!query) {
+          addResponse("USAGE: SEARCH <TEXT>", AMBER);
+          return;
+        }
+        const matches = history
+          .filter(([line]) => line.toLowerCase().includes(query.toLowerCase()))
+          .slice(-10);
+        addResponse(`SEARCH RESULTS: ${matches.length}`, TERMINAL_INFO);
+        for (const [line, color] of matches) {
+          addResponse(line, color);
+        }
+        return;
+      }
+      if (normalizedCommand === "export") {
+        if (arg !== undefined && arg.toLowerCase() !== "json") {
+          addResponse("USAGE: EXPORT [JSON]", AMBER);
+          return;
+        }
+        exportTranscript(arg ? "json" : "text");
         return;
       }
       if (normalizedCommand === "settings") {
@@ -1107,17 +1480,65 @@
         scheduleRender();
         return;
       }
+      if (key === "ArrowUp" || key === "ArrowDown") {
+        event.preventDefault();
+        if (commandHistory.length === 0) {
+          return;
+        }
+        if (key === "ArrowUp") {
+          if (commandHistoryIndex === commandHistory.length) {
+            commandHistoryDraft = currentText();
+          }
+          commandHistoryIndex = Math.max(0, commandHistoryIndex - 1);
+        } else if (commandHistoryIndex < commandHistory.length) {
+          commandHistoryIndex += 1;
+        }
+        const value = commandHistoryIndex === commandHistory.length
+          ? commandHistoryDraft
+          : commandHistory[commandHistoryIndex];
+        currentInput = Array.from(value);
+        caret = currentInput.length;
+        tabMatches = [];
+        refreshInput();
+        return;
+      }
+      if (key === "Tab") {
+        event.preventDefault();
+        const value = currentText();
+        if (!/^\s*\/?[\w-]*$/.test(value)) {
+          return;
+        }
+        if (!tabMatches.length) {
+          const prefix = value.trim().replace(/^\//, "").toUpperCase();
+          tabMatches = COMMANDS.filter((item) => item.startsWith(prefix));
+          tabMatchIndex = 0;
+        } else {
+          tabMatchIndex = (tabMatchIndex + 1) % tabMatches.length;
+        }
+        if (tabMatches.length) {
+          const leading = value.match(/^\s*/)[0];
+          const slash = value.trimStart().startsWith("/") ? "/" : "";
+          currentInput = Array.from(`${leading}${slash}${tabMatches[tabMatchIndex].toLowerCase()}`);
+          caret = currentInput.length;
+          refreshInput();
+        } else {
+          addResponse("NO COMMAND MATCH", AMBER);
+        }
+        return;
+      }
       if (key === "Backspace") {
         event.preventDefault();
         if (caret > 0) {
           currentInput.splice(caret - 1, 1);
           caret -= 1;
+          tabMatches = [];
           refreshInput();
         }
       } else if (key === "Delete") {
         event.preventDefault();
         if (caret < currentInput.length) {
           currentInput.splice(caret, 1);
+          tabMatches = [];
           refreshInput();
         }
       } else if (key === "ArrowLeft") {
@@ -1138,16 +1559,7 @@
         refreshInput();
       } else if (key === "Enter") {
         event.preventDefault();
-        for (const line of wrapText(PROMPT + currentText())) {
-          history.push([line, TERMINAL_MAIN]);
-        }
-        const command = currentText().trim();
-        currentInput = [];
-        caret = 0;
-        scheduleRender();
-        if (command) {
-          runCommand(command);
-        }
+        submitCommand(currentText());
       } else if (
         event.ctrlKey &&
         !event.altKey &&
@@ -1178,6 +1590,36 @@
       if (text) {
         event.preventDefault();
         insertText(text);
+      }
+    }
+
+    function setupMobileControls() {
+      if (!mobileThemeNode || mobileThemeNode === canvas ||
+          typeof mobileThemeNode.appendChild !== "function" ||
+          typeof document.createElement !== "function") {
+        return;
+      }
+      THEMES.forEach((theme, index) => {
+        const option = document.createElement("option");
+        option.value = String(index);
+        option.textContent = theme.name;
+        mobileThemeNode.appendChild(option);
+      });
+    }
+
+    function handleMobileKey(event) {
+      event.stopPropagation();
+      if (event.key === "Enter") {
+        event.preventDefault();
+        submitMobileCommand();
+      }
+    }
+
+    function handleMobileRoomKey(event) {
+      event.stopPropagation();
+      if (event.key === "Enter") {
+        event.preventDefault();
+        joinMobileRoom();
       }
     }
 
@@ -1255,7 +1697,7 @@
       ctx.fillRect(left, 4, barWidth, 1);
       ctx.fillStyle = BEVEL_DARK;
       ctx.fillRect(left, 4 + TITLE_BAR_HEIGHT - 1, barWidth, 1);
-      drawText("NBJAT v0.02a", MARGIN, 13, TITLE_BAR_TEXT, 9);
+      drawText("NBJAT v0.02d", MARGIN, 13, TITLE_BAR_TEXT, 9);
       const brand = "GRAVITY SYSTEMS";
       ctx.font = "8px monospace";
       ctx.textAlign = "left";
@@ -1288,7 +1730,25 @@
       ctx.font = "8px monospace";
       ctx.textAlign = "left";
       ctx.fillStyle = STATUS_BAR_TEXT;
-      ctx.fillText(user, width - MARGIN - ctx.measureText(user).width, top + 9);
+      const userX = width - MARGIN - ctx.measureText(user).width;
+      ctx.fillText(user, userX, top + 9);
+      let seed = 0;
+      for (const character of user) {
+        seed = (seed * 31 + character.codePointAt(0)) >>> 0;
+      }
+      ctx.fillStyle = TERMINAL_INFO;
+      for (let y = 0; y < 3; y += 1) {
+        const row = (seed >>> (y * 5)) & 0x7;
+        for (let x = 0; x < 2; x += 1) {
+          if (row & (1 << x)) {
+            ctx.fillRect(userX - 8 + x * 2, top + 3 + y * 2, 2, 2);
+            ctx.fillRect(userX - 8 + (4 - x) * 2, top + 3 + y * 2, 2, 2);
+          }
+        }
+        if (row & (1 << 2)) {
+          ctx.fillRect(userX - 4, top + 3 + y * 2, 2, 2);
+        }
+      }
     }
 
     function updateFrame() {
@@ -1344,6 +1804,40 @@
         if (mirrorNode.value) {
           insertText(mirrorNode.value);
           mirrorNode.value = "";
+        }
+      });
+    }
+    if (mobileCommandNode && mobileCommandNode !== canvas &&
+        typeof mobileCommandNode.addEventListener === "function") {
+      mobileCommandNode.addEventListener("keydown", handleMobileKey);
+    }
+    if (mobileRoomNode && mobileRoomNode !== canvas &&
+        typeof mobileRoomNode.addEventListener === "function") {
+      mobileRoomNode.addEventListener("keydown", handleMobileRoomKey);
+    }
+    if (mobileRunNode && mobileRunNode !== canvas &&
+        typeof mobileRunNode.addEventListener === "function") {
+      mobileRunNode.addEventListener("click", submitMobileCommand);
+    }
+    if (mobileJoinNode && mobileJoinNode !== canvas &&
+        typeof mobileJoinNode.addEventListener === "function") {
+      mobileJoinNode.addEventListener("click", joinMobileRoom);
+    }
+    if (mobileCreateNode && mobileCreateNode !== canvas &&
+        typeof mobileCreateNode.addEventListener === "function") {
+      mobileCreateNode.addEventListener("click", createChatRoom);
+    }
+    if (mobileLeaveNode && mobileLeaveNode !== canvas &&
+        typeof mobileLeaveNode.addEventListener === "function") {
+      mobileLeaveNode.addEventListener("click", () => runCommand("leave"));
+    }
+    setupMobileControls();
+    if (mobileThemeNode && mobileThemeNode !== canvas &&
+        typeof mobileThemeNode.addEventListener === "function") {
+      mobileThemeNode.addEventListener("change", () => {
+        const index = Number(mobileThemeNode.value);
+        if (Number.isInteger(index) && THEMES[index]) {
+          applyTheme(index);
         }
       });
     }

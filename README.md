@@ -12,9 +12,20 @@ python -m pip install -r requirements.txt
 python server.py
 ```
 
+For production, run Flask through Gunicorn with its threaded worker; active
+WebSocket connections occupy worker threads:
+
+```sh
+gunicorn --bind 127.0.0.1:3000 --workers 1 --worker-class gthread --threads 300 server:app
+```
+
+Keep one worker process because active rooms and connection limits are held in
+process memory.
+
 ### Configuration
 
-The service binds `127.0.0.1:3000` by default. Environment variables:
+`python server.py` listens on `0.0.0.0:3000`; the production Gunicorn example
+binds to loopback behind a reverse proxy. Environment variables:
 
 - `CHAT_HOST` — interface to bind; set `0.0.0.0` to expose it on the network
 - `PORT` — TCP port, default `3000`
@@ -63,7 +74,9 @@ Open `http://localhost:3000` and use:
 - `LEAVE` to disconnect
 - `NAME <text>` to set the display name
 - `WHO` to list everyone in the room
-- `CLEAR` to clear the local transcript, `SETTINGS` to inspect current settings
+- `CLEAR YES` to clear the local transcript (`CLEAR` asks for confirmation)
+- `SEARCH <text>` to find local transcript lines; `EXPORT [JSON]` downloads them
+- `SETTINGS` to inspect current settings
 - `STATUS` to inspect the room connection, `RECONNECT` to reconnect without
   leaving the room, `VERSION` to check the client and protocol versions
 - `DIRECTORY <origin>` to select a public directory, then `SERVERS` to list its
@@ -71,6 +84,15 @@ Open `http://localhost:3000` and use:
 - `COPY` to copy the visible transcript to the clipboard
 - `THEME` to list the 20 colour schemes, `THEME <1-20>` to apply one; the
   choice is remembered in `localStorage`
+
+The client generates and remembers a display name on first use; `NAME RANDOM`
+chooses another, while `NAME <text>` sets one. Names are limited to 20
+characters, control/format characters are removed client-side, and a room
+rejects duplicate names without regard to case. Command history is retained
+while the page is open (`Up`/`Down`), `Tab` completes commands, and commands
+also accept a leading `/` (for example `/join 42`). On touch devices the
+optional controls expose command entry, room actions, and a theme selector.
+`HELP` lists topics such as `HELP CHAT`, `HELP IDENTITY`, and `HELP SCREEN`.
 
 The client can also be hosted separately from the chat service. Use
 `SERVER <HTTP(S) origin>` to set its address, then `JOIN <number> [key]`; the
@@ -94,7 +116,7 @@ The socket at `/chat` speaks JSON text frames. The server opens every
 connection with a handshake:
 
 ```json
-{"type": "hello", "protocol": 1, "features": ["roomkey", "presence", "since"]}
+{"type": "hello", "protocol": 1, "features": ["roomkey", "presence", "since", "rename"]}
 ```
 
 Client frames:
@@ -103,12 +125,13 @@ Client frames:
 | --- | --- |
 | `{"type":"join","room":"42","name":"Ada","key":"…"}` | Join; the key is required only for keyed rooms. |
 | `{"type":"message","text":"hi"}` | Broadcast to the room. |
+| `{"type":"rename","name":"Ada"}` | Change the sender's room display name. |
 | `{"type":"who"}` | Ask for the roster. |
 | `{"type":"since","id":123}` | Ask for messages newer than `123`. |
 
-Server frames: `hello`, `joined`, `history` (replay, `backfill: true` for
-`since`), `message` (`id`, `name`, `text`, `createdAt`), `system` (join/leave
-notices), `roster` (`room`, `members`), `error`.
+Server frames: `hello`, `joined`, `renamed`, `history` (replay,
+`backfill: true` for `since`), `message` (`id`, `name`, `text`, `createdAt`),
+`system` (join/leave/rename notices), `roster` (`room`, `members`), `error`.
 
 `POST /rooms` returns `{"room": "…", "key": "…"}`; only a SHA-256 of the key
 is stored. Rooms created before keys existed have no hash and stay open.
@@ -122,12 +145,11 @@ Point an uptime monitor at it.
 ## Tests
 
 ```sh
-bash tests/run.sh          # server protocol, canvas, reconnect, layout
-bash tests/run.sh --soak   # adds the fanout throughput and commit-batching soak
-python3 tests/live_check.py  # real aiohttp server + real WebSockets
+bash tests/run.sh          # Flask HTTP/WebSocket integration, canvas, reconnect, layout
+bash tests/run.sh --soak   # adds a WebSocket fanout soak
+python3 tests/live_check.py  # Flask-Sock WebSocket integration checks
 ```
 
-`tests/run.sh` needs only `python3` and `node`; it runs the server against a
-fake aiohttp layer, extracts the inline script from `index.html` and drives it
-in a canvas stub. `tests/live_check.py` needs `aiohttp` installed and is the
-only check that opens a real socket.
+`tests/run.sh` needs the packages in `chat-server/requirements.txt` and `node`.
+It starts a real threaded Flask server for HTTP/WebSocket checks, then extracts
+the inline script from `index.html` and drives it in a canvas stub.

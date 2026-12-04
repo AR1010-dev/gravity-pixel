@@ -1,13 +1,13 @@
 # Deploying NBJAT-286
 
-The service is one Python process: an `aiohttp` app that serves the canvas
+The service is a Flask app with Flask-Sock WebSockets. It serves the canvas
 client at `/`, the room endpoint at `POST /rooms`, the chat socket at `/chat`
 and a probe at `/healthz`. State lives in one SQLite file.
 
 ## 1. Requirements
 
 - Python 3.10 or newer (the code uses `X | None` annotations).
-- `aiohttp` from `chat-server/requirements.txt`.
+- Flask, Flask-Sock and Gunicorn from `chat-server/requirements.txt`.
 - A reverse proxy that terminates TLS and forwards WebSocket upgrades.
 
 ```sh
@@ -22,8 +22,9 @@ Everything is environment variables read at startup:
 
 | Variable | Default | Notes |
 | --- | --- | --- |
-| `PORT` | `3000` | Listen port, bound to `127.0.0.1`. |
-| `CHAT_ALLOWED_HOSTS` | empty | Comma-separated `Host` values. Empty means "any host", which is only safe behind a proxy that rewrites `Host`. |
+| `PORT` | `3000` | Listen port for `python server.py`; Gunicorn's bind address is set in its command. |
+| `CHAT_HOST` | `0.0.0.0` | Bind address when running `python server.py`; the production example binds Gunicorn to loopback. |
+| `CHAT_ALLOWED_HOSTS` | loopback hosts | Comma-separated additional `Host` values. Add the public hostname when deploying behind a proxy. |
 | `CHAT_ALLOWED_ORIGINS` | empty | Comma-separated origins for `Origin`/`Sec-Fetch-Site` checks. Set this to the public origin. |
 | `CHAT_DATA_DIR` | `chat-server/data` | Directory for `chat.sqlite`; created `0700`, database `0600`. |
 | `CHAT_PUBLIC_SERVERS` | empty | JSON array of curated `{ "name", "url" }` entries served from `/servers` (maximum 100). |
@@ -104,7 +105,7 @@ Environment=PORT=3000
 Environment=CHAT_ALLOWED_HOSTS=chat.example.com
 Environment=CHAT_ALLOWED_ORIGINS=https://chat.example.com
 Environment=CHAT_DATA_DIR=/var/lib/nbjat
-ExecStart=/srv/nbjat/chat-server/.venv/bin/python server.py
+ExecStart=/srv/nbjat/chat-server/.venv/bin/gunicorn --bind 127.0.0.1:3000 --workers 1 --worker-class gthread --threads 300 server:app
 Restart=on-failure
 RestartSec=2
 NoNewPrivileges=true
@@ -118,6 +119,11 @@ StateDirectory=nbjat
 [Install]
 WantedBy=multi-user.target
 ```
+
+Use one Gunicorn worker: room membership and connection limits are held in
+process memory. The threaded worker dedicates one thread to each active
+WebSocket, so provision enough threads for the configured connection cap and
+ordinary HTTP requests.
 
 ```sh
 sudo systemctl daemon-reload

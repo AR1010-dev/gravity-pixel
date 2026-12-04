@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Runs every regression check: server protocol, canvas behaviour, reconnect,
-# protocol messages and the layout sweep. No network, no aiohttp needed.
+# Runs the Flask server integration checks plus client and layout regressions.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -24,7 +23,8 @@ PY
 status=0
 
 echo "== server =="
-PYTHONPYCACHEPREFIX="$work/pyc" python3 tests/server_checks.py || status=1
+PYTHONPYCACHEPREFIX="$work/pyc" PYTHONPATH="$PWD/chat-server" \
+  python3 -m unittest -v test_server || status=1
 
 for check in client_canvas client_reconnect client_proto layout_check; do
   echo "== ${check} =="

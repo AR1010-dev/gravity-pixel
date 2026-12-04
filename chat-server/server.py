@@ -1,19 +1,24 @@
-import asyncio
-import contextlib
+import atexit
 import hashlib
 import json
 import logging
 import os
+import queue
 import secrets
 import sqlite3
+import threading
 import time
+import unicodedata
 from collections.abc import Collection
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from aiohttp import WSMsgType, web
+from flask import Flask, g, jsonify, make_response, request, send_file
+from flask_sock import Sock
+from simple_websocket.errors import ConnectionClosed
+from wsproto.utilities import LocalProtocolError
 
 MAX_MESSAGE_LENGTH = 500
 MAX_NAME_LENGTH = 20
@@ -43,15 +48,8 @@ BASE_DIR = Path(__file__).resolve().parent
 PAGE_PATH = BASE_DIR.parent / "index.html"
 DATA_DIR = Path(os.environ.get("CHAT_DATA_DIR") or BASE_DIR / "data")
 DATABASE_PATH = DATA_DIR / "chat.sqlite"
-DB_KEY = web.AppKey("database", sqlite3.Connection)
-ROOMS_KEY = web.AppKey("rooms", dict)
-ROOM_LIMITER_KEY = web.AppKey("room_limiter", object)
-CONNECTIONS_KEY = web.AppKey("connections", object)
 logger = logging.getLogger("gravity_pixel_chat")
-_inserts_since_total_prune = 0
-STATS: dict[str, int] = {"dropped": 0}
-_pending_writes = 0
-_last_commit_at = 0.0
+STATE_KEY = "chat_state"
 
 INSERT_MESSAGE = """
 INSERT INTO messages (room, name, text, created_at)
@@ -186,6 +184,19 @@ def normalize_room(value: Any) -> str | None:
     return str(number)
 
 
+def normalize_display_name(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    name = value.strip()
+    if (
+        not name
+        or len(name) > MAX_NAME_LENGTH
+        or any(unicodedata.category(char) in {"Cc", "Cf", "Cs"} for char in name)
+    ):
+        return None
+    return name
+
+
 def split_host(host: str | None) -> tuple[str | None, int | None]:
     """Return the lowercased hostname and port of a Host header value."""
     if not host:
@@ -198,7 +209,7 @@ def split_host(host: str | None) -> tuple[str | None, int | None]:
         return None, None
 
 
-def origin_allowed(request: web.Request) -> bool:
+def origin_allowed(request: Any) -> bool:
     """Accept loopback/configured hosts from same-origin browsers only.
 
     The request Host must be on the allowlist *and* match the Origin, so a
@@ -292,17 +303,44 @@ class ConnectionLimiter:
 class Peer:
     """One connection: a bounded outbound queue plus a writer task."""
 
-    __slots__ = ("socket", "queue", "task", "room", "name", "alive")
+    __slots__ = (
+        "socket",
+        "queue",
+        "task",
+        "room",
+        "name",
+        "alive",
+        "state",
+        "socket_lock",
+        "socket_closed",
+    )
 
-    def __init__(self, socket: web.WebSocketResponse) -> None:
+    def __init__(self, socket: Any, state: "ChatState") -> None:
         self.socket = socket
-        self.queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(
+        self.state = state
+        self.queue: queue.Queue[dict[str, Any] | None] = queue.Queue(
             maxsize=SEND_QUEUE_SIZE
         )
-        self.task: asyncio.Task[None] | None = None
+        self.task: threading.Thread | None = None
         self.room: str | None = None
         self.name = "OPERATOR"
         self.alive = True
+        self.socket_lock = threading.Lock()
+        self.socket_closed = False
+
+    def send_frame(self, payload: str) -> None:
+        with self.socket_lock:
+            self.socket.send(payload)
+
+    def close(self, reason: int | None = None, message: str | None = None) -> None:
+        with self.socket_lock:
+            if self.socket_closed:
+                return
+            self.socket_closed = True
+            try:
+                self.socket.close(reason=reason, message=message)
+            except (ConnectionClosed, LocalProtocolError, OSError, RuntimeError):
+                logger.debug("Could not close WebSocket", exc_info=True)
 
     def send(self, payload: dict[str, Any]) -> bool:
         """Queue one frame. A peer that cannot keep up is dropped."""
@@ -310,39 +348,34 @@ class Peer:
             return False
         try:
             self.queue.put_nowait(payload)
-        except asyncio.QueueFull:
+        except queue.Full:
             logger.warning("Dropping a peer whose send queue is full")
-            STATS["dropped"] += 1
             self.alive = False
+            with self.state.lock:
+                self.state.dropped_peers += 1
+            self.close(reason=1013, message="Slow consumer")
             return False
         return True
 
 
-async def close_socket(socket: web.WebSocketResponse) -> None:
-    try:
-        await asyncio.wait_for(socket.close(), timeout=SEND_TIMEOUT_SECONDS)
-    except (asyncio.TimeoutError, ConnectionResetError, RuntimeError):
-        pass
-
-
-async def write_frames(peer: Peer) -> None:
+def write_frames(peer: Peer, state: "ChatState") -> None:
     """Drain one peer's queue; a peer that stops reading is disconnected."""
     try:
         while True:
-            payload = await peer.queue.get()
-            await asyncio.wait_for(
-                peer.socket.send_json(payload), timeout=SEND_TIMEOUT_SECONDS
-            )
-    except asyncio.CancelledError:
-        raise
-    except (asyncio.TimeoutError, ConnectionResetError, RuntimeError):
-        STATS["dropped"] += 1
-        logger.warning("Dropping a WebSocket peer that stopped reading")
+            payload = peer.queue.get()
+            if payload is None:
+                break
+            peer.send_frame(json.dumps(payload, separators=(",", ":")))
+    except ConnectionClosed:
+        pass
+    except (LocalProtocolError, OSError, RuntimeError):
+        with state.lock:
+            if peer.alive:
+                state.dropped_peers += 1
+                logger.warning("Dropping a WebSocket peer that stopped reading")
     finally:
         peer.alive = False
-        task = asyncio.current_task()
-        if task is not None and task.cancelling() == 0:
-            await close_socket(peer.socket)
+        peer.close()
 
 
 def notify_room(
@@ -378,6 +411,43 @@ def send_roster(rooms: dict[str, set[Peer]], peer: Peer) -> None:
     peer.send({"type": "roster", "room": peer.room, "members": names})
 
 
+def rename_peer(
+    rooms: dict[str, set[Peer]], peer: Peer, request_data: dict[str, Any]
+) -> None:
+    if peer.room is None:
+        peer.send({"type": "error", "message": "Join a room first"})
+        return
+    name = normalize_display_name(request_data.get("name"))
+    if name is None:
+        peer.send(
+            {
+                "type": "error",
+                "message": "Display name must be 1-20 visible characters",
+            }
+        )
+        return
+    if any(
+        member is not peer and member.name.casefold() == name.casefold()
+        for member in rooms.get(peer.room, ())
+    ):
+        peer.send(
+            {
+                "type": "error",
+                "message": "Display name already in use in this room",
+            }
+        )
+        return
+    previous_name = peer.name
+    peer.name = name
+    peer.send({"type": "renamed", "name": name})
+    notify_room(
+        rooms,
+        peer.room,
+        {"type": "system", "text": f"{previous_name} is now {name}"},
+        exclude=peer,
+    )
+
+
 def send_since(
     database: sqlite3.Connection, peer: Peer, request_data: dict[str, Any]
 ) -> None:
@@ -401,25 +471,23 @@ def send_since(
     )
 
 
-def schedule_commit(database: sqlite3.Connection) -> None:
+def schedule_commit(state: "ChatState") -> None:
     """Commit at most every COMMIT_INTERVAL_SECONDS, or every COMMIT_BATCH_SIZE writes."""
-    global _pending_writes
-    _pending_writes += 1
+    state.pending_writes += 1
     if (
-        _pending_writes >= COMMIT_BATCH_SIZE
-        or time.monotonic() - _last_commit_at >= COMMIT_INTERVAL_SECONDS
+        state.pending_writes >= COMMIT_BATCH_SIZE
+        or time.monotonic() - state.last_commit_at >= COMMIT_INTERVAL_SECONDS
     ):
-        flush_commits(database)
+        flush_commits(state)
 
 
-def flush_commits(database: sqlite3.Connection) -> None:
-    global _pending_writes, _last_commit_at
-    _last_commit_at = time.monotonic()
-    if _pending_writes == 0:
+def flush_commits(state: "ChatState") -> None:
+    state.last_commit_at = time.monotonic()
+    if state.pending_writes == 0:
         return
-    _pending_writes = 0
+    state.pending_writes = 0
     try:
-        database.commit()
+        state.database.commit()
     except sqlite3.Error:
         logger.exception("Could not commit chat writes")
 
@@ -499,86 +567,49 @@ def prepare_schema(database: sqlite3.Connection) -> None:
         """
     )
 
-
-async def index(request: web.Request) -> web.FileResponse:
-    del request
-    return web.FileResponse(
-        PAGE_PATH,
-        headers={
-            "X-Content-Type-Options": "nosniff",
-            "X-Frame-Options": "DENY",
-            "Referrer-Policy": "no-referrer",
-        },
-    )
-
-
-async def health(request: web.Request) -> web.Response:
-    """Small JSON snapshot for uptime checks and eyeballing load."""
-    database = request.app[DB_KEY]
-    rooms: dict[str, set[Peer]] = request.app[ROOMS_KEY]
-    try:
-        stored_rooms = database.execute("SELECT COUNT(*) FROM rooms").fetchone()[0]
-        stored_messages = database.execute("SELECT COUNT(*) FROM messages").fetchone()[0]
-    except sqlite3.Error:
-        logger.exception("Health check could not read the database")
-        raise web.HTTPServiceUnavailable(text="Database unavailable")
-    return web.json_response(
-        {
-            "ok": True,
-            "protocol": PROTOCOL_VERSION,
-            "activeRooms": len(rooms),
-            "peers": sum(len(members) for members in rooms.values()),
-            "storedRooms": stored_rooms,
-            "storedMessages": stored_messages,
-            "droppedPeers": STATS["dropped"],
-        }
-    )
-
-
-async def list_public_servers(request: web.Request) -> web.Response:
-    del request
-    return web.json_response(
-        {"servers": PUBLIC_SERVERS},
-        headers={
-            "Access-Control-Allow-Origin": "*",
-            "Cache-Control": "public, max-age=60",
-        },
-    )
-
-
-async def create_room(request: web.Request) -> web.Response:
-    if not origin_allowed(request):
-        logger.warning(
-            "Rejected room creation from origin %r for host %r",
-            request.headers.get("Origin"),
-            request.host,
+class ChatState:
+    def __init__(self, database_path: Path) -> None:
+        self.lock = threading.RLock()
+        self.database_path = database_path
+        database_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.database = sqlite3.connect(database_path, check_same_thread=False)
+        try:
+            database_path.chmod(0o600)
+        except OSError:
+            logger.warning("Could not restrict permissions on %s", database_path)
+        prepare_schema(self.database)
+        prune_rooms(self.database, ())
+        self.rooms: dict[str, set[Peer]] = {}
+        self.room_limiter = RateLimiter(ROOM_BURST, ROOM_REFILL_PER_SECOND)
+        self.connections = ConnectionLimiter(
+            MAX_CONNECTIONS, MAX_CONNECTIONS_PER_ADDRESS
         )
-        raise web.HTTPForbidden(text="Origin not allowed")
-    limiter: RateLimiter = request.app[ROOM_LIMITER_KEY]
-    if not limiter.allow(request.remote or "unknown"):
-        raise web.HTTPTooManyRequests(text="Too many rooms, try again later")
+        self.dropped_peers = 0
+        self.pending_writes = 0
+        self.last_commit_at = time.monotonic()
+        self.started_at = self.last_commit_at
+        self.inserts_since_total_prune = 0
+        self.stop_event = threading.Event()
+        self.closed = False
+        self.commit_thread = threading.Thread(
+            target=self._commit_loop, name="chat-commit-flusher", daemon=True
+        )
+        self.commit_thread.start()
 
-    database = request.app[DB_KEY]
-    for _ in range(100):
-        room = str(secrets.randbelow(0x100000000))
-        key = secrets.token_urlsafe(9)
-        try:
-            database.execute(
-                "INSERT INTO rooms (room, created_at, key_hash) VALUES (?, ?, ?)",
-                (room, now_iso(), hashlib.sha256(key.encode()).hexdigest()),
-            )
-            database.commit()
-        except sqlite3.IntegrityError:
-            continue
-        except sqlite3.Error:
-            logger.exception("Could not create chat room")
-            raise web.HTTPInternalServerError(text="Room could not be created")
-        try:
-            prune_rooms(database, request.app[ROOMS_KEY])
-        except sqlite3.Error:
-            logger.exception("Could not prune chat rooms")
-        return web.json_response({"room": room, "key": key}, status=201)
-    raise web.HTTPServiceUnavailable(text="Could not allocate a unique room number")
+    def _commit_loop(self) -> None:
+        while not self.stop_event.wait(COMMIT_INTERVAL_SECONDS):
+            with self.lock:
+                flush_commits(self)
+
+    def close(self) -> None:
+        if self.closed:
+            return
+        self.stop_event.set()
+        self.commit_thread.join(timeout=SEND_TIMEOUT_SECONDS)
+        with self.lock:
+            flush_commits(self)
+            self.database.close()
+            self.closed = True
 
 
 def join_room(
@@ -616,6 +647,30 @@ def join_room(
         if hashlib.sha256(supplied.encode()).hexdigest() != key_row[0]:
             peer.send({"type": "error", "message": "Wrong room key"})
             return
+    raw_name = request_data.get("name")
+    if raw_name is None:
+        name = f"GUEST-{secrets.randbelow(9000) + 1000}"
+    else:
+        name = normalize_display_name(raw_name)
+    if name is None:
+        peer.send(
+            {
+                "type": "error",
+                "message": "Display name must be 1-20 visible characters",
+            }
+        )
+        return
+    if any(
+        member is not peer and member.name.casefold() == name.casefold()
+        for member in rooms.get(joined_room, ())
+    ):
+        peer.send(
+            {
+                "type": "error",
+                "message": "Display name already in use in this room",
+            }
+        )
+        return
     if peer.room is not None:
         previous = rooms.get(peer.room)
         if previous is not None:
@@ -623,9 +678,7 @@ def join_room(
             if not previous:
                 del rooms[peer.room]
     peer.room = joined_room
-    raw_name = request_data.get("name")
-    name = raw_name.strip()[:MAX_NAME_LENGTH] if isinstance(raw_name, str) else ""
-    peer.name = name or "OPERATOR"
+    peer.name = name
     rooms.setdefault(joined_room, set()).add(peer)
     messages = database.execute(
         CURRENT_HISTORY, (joined_room, HISTORY_LIMIT)
@@ -653,9 +706,9 @@ def post_message(
     peer: Peer,
     request_data: dict[str, Any],
     message_limiter: RateLimiter,
+    state: "ChatState",
 ) -> None:
     """Store one message and fan it out without awaiting any peer."""
-    global _inserts_since_total_prune
 
     if peer.room is None:
         peer.send({"type": "error", "message": "Join a room first"})
@@ -684,11 +737,11 @@ def post_message(
             INSERT_MESSAGE, (peer.room, peer.name, text, created_at)
         )
         database.execute(PRUNE_ROOM, (peer.room, peer.room, MAX_STORED_MESSAGES))
-        _inserts_since_total_prune += 1
-        if _inserts_since_total_prune >= TOTAL_PRUNE_INTERVAL:
-            _inserts_since_total_prune = 0
+        state.inserts_since_total_prune += 1
+        if state.inserts_since_total_prune >= TOTAL_PRUNE_INTERVAL:
+            state.inserts_since_total_prune = 0
             database.execute(PRUNE_TOTAL, (MAX_TOTAL_MESSAGES,))
-        schedule_commit(database)
+        schedule_commit(state)
     except sqlite3.Error:
         logger.exception("Could not save chat message")
         peer.send({"type": "error", "message": "Message could not be saved"})
@@ -704,139 +757,227 @@ def post_message(
     notify_room(rooms, peer.room, payload)
 
 
-async def chat(request: web.Request) -> web.WebSocketResponse:
-    if not origin_allowed(request):
-        logger.warning(
-            "Rejected WebSocket upgrade from origin %r for host %r",
-            request.headers.get("Origin"),
-            request.host,
-        )
-        raise web.HTTPForbidden(text="Origin not allowed")
+def create_app(database_path: Path = DATABASE_PATH) -> Flask:
+    app = Flask(__name__)
+    app.config["SOCK_SERVER_OPTIONS"] = {
+        "max_message_size": 8192,
+        "ping_interval": HEARTBEAT_SECONDS,
+    }
+    state = ChatState(database_path)
+    app.extensions[STATE_KEY] = state
+    sock = Sock(app)
 
-    address = request.remote or "unknown"
-    connections: ConnectionLimiter = request.app[CONNECTIONS_KEY]
-    if not connections.acquire(address):
-        logger.warning("Rejected WebSocket from %s: connection limit", address)
-        raise web.HTTPServiceUnavailable(text="Too many connections")
-    socket = web.WebSocketResponse(max_msg_size=8192, heartbeat=HEARTBEAT_SECONDS)
-    try:
-        await socket.prepare(request)
-    except BaseException:
-        connections.release(address)
-        raise
-    database = request.app[DB_KEY]
-    rooms: dict[str, set[Peer]] = request.app[ROOMS_KEY]
-    peer = Peer(socket)
-    peer.task = asyncio.create_task(write_frames(peer))
-    peer.send(
-        {
-            "type": "hello",
-            "protocol": PROTOCOL_VERSION,
-            "features": ["roomkey", "presence", "since"],
-        }
-    )
-    message_limiter = RateLimiter(MESSAGE_BURST, MESSAGE_REFILL_PER_SECOND)
-    join_limiter = RateLimiter(JOIN_BURST, JOIN_REFILL_PER_SECOND)
-
-    try:
-        async for message in socket:
-            if message.type == WSMsgType.ERROR:
-                logger.warning("WebSocket error: %s", socket.exception())
-                break
-            if message.type != WSMsgType.TEXT:
-                peer.send({"type": "error", "message": "Text frames only"})
-                continue
-
-            try:
-                request_data = json.loads(message.data)
-            except json.JSONDecodeError:
-                peer.send({"type": "error", "message": "Invalid JSON"})
-                continue
-            if not isinstance(request_data, dict):
-                peer.send({"type": "error", "message": "Invalid request"})
-                continue
-
-            kind = request_data.get("type")
-            if kind == "join":
-                join_room(database, rooms, peer, request_data, join_limiter)
-            elif kind == "message":
-                post_message(database, rooms, peer, request_data, message_limiter)
-            elif kind == "who":
-                send_roster(rooms, peer)
-            elif kind == "since":
-                send_since(database, peer, request_data)
-            else:
-                peer.send({"type": "error", "message": "Unknown request type"})
-
-            # Give the per-peer writers a turn before the next frame. Without
-            # this a client that sends a burst is handled without ever yielding,
-            # so nobody's queue drains and healthy peers overflow and get cut.
-            await asyncio.sleep(0)
-    finally:
-        peer.alive = False
-        if peer.task is not None:
-            peer.task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await peer.task
-        if peer.room is not None:
-            remaining = rooms.get(peer.room)
-            if remaining is not None:
-                remaining.discard(peer)
-                notify_room(
-                    rooms,
-                    peer.room,
-                    {"type": "system", "text": f"{peer.name} left"},
+    @app.before_request
+    def authorize_chat_connection() -> Any:
+        if request.path != "/chat":
+            return None
+        if not origin_allowed(request):
+            logger.warning(
+                "Rejected WebSocket upgrade from origin %r for host %r",
+                request.headers.get("Origin"),
+                request.host,
+            )
+            return make_response("Origin not allowed", 403)
+        address = request.remote_addr or "unknown"
+        with state.lock:
+            if not state.connections.acquire(address):
+                logger.warning(
+                    "Rejected WebSocket from %s: connection limit", address
                 )
-                if not remaining:
-                    del rooms[peer.room]
-        await close_socket(socket)
-        connections.release(address)
+                return make_response("Too many connections", 503)
+        g.chat_address = address
+        g.chat_slot = True
+        return None
 
-    return socket
+    @app.teardown_request
+    def release_unclaimed_connection(error: BaseException | None) -> None:
+        del error
+        if getattr(g, "chat_slot", False) and not getattr(g, "chat_released", False):
+            with state.lock:
+                state.connections.release(g.chat_address)
+            g.chat_released = True
 
+    @app.get("/")
+    def index() -> Any:
+        response = make_response(send_file(PAGE_PATH, mimetype="text/html"))
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        return response
 
-def create_app(database_path: Path = DATABASE_PATH) -> web.Application:
-    app = web.Application()
-    app.router.add_get("/", index)
-    app.router.add_post("/rooms", create_room)
-    app.router.add_get("/chat", chat)
-    app.router.add_get("/healthz", health)
-    app.router.add_get("/servers", list_public_servers)
+    @app.get("/healthz")
+    def health() -> Any:
+        with state.lock:
+            try:
+                stored_rooms = state.database.execute(
+                    "SELECT COUNT(*) FROM rooms"
+                ).fetchone()[0]
+                stored_messages = state.database.execute(
+                    "SELECT COUNT(*) FROM messages"
+                ).fetchone()[0]
+            except sqlite3.Error:
+                logger.exception("Health check could not read the database")
+                return make_response("Database unavailable", 503)
+            return jsonify(
+                {
+                    "ok": True,
+                    "protocol": PROTOCOL_VERSION,
+                    "uptimeSeconds": round(time.monotonic() - state.started_at, 1),
+                    "activeRooms": len(state.rooms),
+                    "peers": sum(len(members) for members in state.rooms.values()),
+                    "storedRooms": stored_rooms,
+                    "storedMessages": stored_messages,
+                    "droppedPeers": state.dropped_peers,
+                    "pendingWrites": state.pending_writes,
+                }
+            )
 
-    async def on_startup(application: web.Application) -> None:
-        database_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        database = sqlite3.connect(database_path)
-        try:
-            database_path.chmod(0o600)
-        except OSError:
-            logger.warning("Could not restrict permissions on %s", database_path)
-        prepare_schema(database)
-        try:
-            prune_rooms(database, ())
-        except sqlite3.Error:
-            logger.exception("Could not prune chat rooms at startup")
-        application[DB_KEY] = database
-        application[ROOMS_KEY] = {}
-        application[ROOM_LIMITER_KEY] = RateLimiter(
-            ROOM_BURST, ROOM_REFILL_PER_SECOND
+    @app.get("/servers")
+    def list_public_servers() -> Any:
+        response = jsonify({"servers": PUBLIC_SERVERS})
+        response.headers["Access-Control-Allow-Origin"] = "*"
+        response.headers["Cache-Control"] = "public, max-age=60"
+        return response
+
+    @app.post("/rooms")
+    def create_room() -> Any:
+        if not origin_allowed(request):
+            logger.warning(
+                "Rejected room creation from origin %r for host %r",
+                request.headers.get("Origin"),
+                request.host,
+            )
+            return make_response("Origin not allowed", 403)
+        address = request.remote_addr or "unknown"
+        with state.lock:
+            if not state.room_limiter.allow(address):
+                return make_response("Too many rooms, try again later", 429)
+            for _ in range(100):
+                room = str(secrets.randbelow(0x100000000))
+                key = secrets.token_urlsafe(9)
+                try:
+                    state.database.execute(
+                        "INSERT INTO rooms (room, created_at, key_hash) VALUES (?, ?, ?)",
+                        (room, now_iso(), hashlib.sha256(key.encode()).hexdigest()),
+                    )
+                    state.database.commit()
+                except sqlite3.IntegrityError:
+                    continue
+                except sqlite3.Error:
+                    logger.exception("Could not create chat room")
+                    return make_response("Room could not be created", 500)
+                try:
+                    prune_rooms(state.database, state.rooms)
+                except sqlite3.Error:
+                    logger.exception("Could not prune chat rooms")
+                return jsonify({"room": room, "key": key}), 201
+        return make_response("Could not allocate a unique room number", 503)
+
+    @sock.route("/chat")
+    def chat(websocket: Any) -> None:
+        address = getattr(g, "chat_address", request.remote_addr or "unknown")
+        peer = Peer(websocket, state)
+        peer.task = threading.Thread(
+            target=write_frames,
+            args=(peer, state),
+            name="chat-peer-writer",
+            daemon=True,
         )
-        application[CONNECTIONS_KEY] = ConnectionLimiter(
-            MAX_CONNECTIONS, MAX_CONNECTIONS_PER_ADDRESS
+        peer.task.start()
+        peer.send(
+            {
+                "type": "hello",
+                "protocol": PROTOCOL_VERSION,
+                "features": ["roomkey", "presence", "since", "rename"],
+            }
         )
+        message_limiter = RateLimiter(MESSAGE_BURST, MESSAGE_REFILL_PER_SECOND)
+        join_limiter = RateLimiter(JOIN_BURST, JOIN_REFILL_PER_SECOND)
+        try:
+            while peer.alive:
+                data = websocket.receive()
+                if data is None:
+                    break
+                if not isinstance(data, str):
+                    peer.send({"type": "error", "message": "Text frames only"})
+                    continue
+                try:
+                    request_data = json.loads(data)
+                except json.JSONDecodeError:
+                    peer.send({"type": "error", "message": "Invalid JSON"})
+                    continue
+                if not isinstance(request_data, dict):
+                    peer.send({"type": "error", "message": "Invalid request"})
+                    continue
+                with state.lock:
+                    kind = request_data.get("type")
+                    if kind == "join":
+                        join_room(
+                            state.database,
+                            state.rooms,
+                            peer,
+                            request_data,
+                            join_limiter,
+                        )
+                    elif kind == "rename":
+                        rename_peer(state.rooms, peer, request_data)
+                    elif kind == "message":
+                        post_message(
+                            state.database,
+                            state.rooms,
+                            peer,
+                            request_data,
+                            message_limiter,
+                            state,
+                        )
+                    elif kind == "who":
+                        send_roster(state.rooms, peer)
+                    elif kind == "since":
+                        send_since(state.database, peer, request_data)
+                    else:
+                        peer.send({"type": "error", "message": "Unknown request type"})
+        except (OSError, RuntimeError):
+            logger.info("WebSocket connection ended for %s", address)
+        finally:
+            with state.lock:
+                peer.alive = False
+                if peer.room is not None:
+                    remaining = state.rooms.get(peer.room)
+                    if remaining is not None:
+                        remaining.discard(peer)
+                        notify_room(
+                            state.rooms,
+                            peer.room,
+                            {"type": "system", "text": f"{peer.name} left"},
+                        )
+                        if not remaining:
+                            del state.rooms[peer.room]
+            try:
+                peer.queue.put_nowait(None)
+            except queue.Full:
+                try:
+                    peer.queue.get_nowait()
+                except queue.Empty:
+                    pass
+                peer.queue.put_nowait(None)
+            peer.close()
+            if peer.task is not None:
+                peer.task.join(timeout=SEND_TIMEOUT_SECONDS)
+            with state.lock:
+                state.connections.release(address)
+            g.chat_released = True
 
-    async def on_shutdown(application: web.Application) -> None:
-        flush_commits(application[DB_KEY])
-        application[DB_KEY].close()
-
-    app.on_startup.append(on_startup)
-    app.on_shutdown.append(on_shutdown)
     return app
+
+
+app = create_app()
+atexit.register(app.extensions[STATE_KEY].close)
 
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
-    web.run_app(
-        create_app(),
+    app.run(
         host=os.environ.get("CHAT_HOST", DEFAULT_HOST),
         port=int(os.environ.get("PORT", "3000")),
+        threaded=True,
     )
