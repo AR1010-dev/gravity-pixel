@@ -63,6 +63,16 @@ async def main():
                 check("serves the canvas page", response.status == 200
                       and "<canvas" in page, str(response.status))
 
+                response = await session.get(base + "/servers")
+                directory = await response.json()
+                check("public server directory is served over HTTP",
+                      response.status == 200
+                      and directory == {"servers": server.PUBLIC_SERVERS},
+                      str(directory))
+                check("directory permits public cross-origin reads",
+                      response.headers.get("Access-Control-Allow-Origin") == "*",
+                      str(response.headers))
+
                 response = await session.get(base + "/healthz")
                 health = await response.json()
                 check("healthz answers ok", response.status == 200

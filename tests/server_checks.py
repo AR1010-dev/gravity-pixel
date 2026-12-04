@@ -75,8 +75,8 @@ web.HTTPForbidden = lambda **kw: HTTPError(status=403, **kw)
 web.HTTPTooManyRequests = lambda **kw: HTTPError(status=429, **kw)
 web.HTTPInternalServerError = lambda **kw: HTTPError(status=500, **kw)
 web.HTTPServiceUnavailable = lambda **kw: HTTPError(status=503, **kw)
-web.json_response = lambda payload, status=200: types.SimpleNamespace(
-    payload=payload, status=status
+web.json_response = lambda payload, status=200, headers=None: types.SimpleNamespace(
+    payload=payload, status=status, headers=headers or {}
 )
 web.run_app = lambda *a, **kw: None
 
@@ -309,6 +309,36 @@ async def test_room_endpoint():
         check("POST /rooms rate limits after burst",
               statuses.count(429) >= 1, str(statuses))
         app[server.DB_KEY].close()
+
+
+async def test_public_server_directory():
+    original = server.PUBLIC_SERVERS
+    server.PUBLIC_SERVERS = [
+        {"name": "Main", "url": "https://chat.example.test"}
+    ]
+    try:
+        response = await server.list_public_servers(None)
+        check(
+            "GET /servers returns the configured public list",
+            response.payload == {"servers": server.PUBLIC_SERVERS},
+            str(response.payload),
+        )
+        check(
+            "GET /servers is publicly readable and cacheable",
+            response.headers.get("Access-Control-Allow-Origin") == "*"
+            and response.headers.get("Cache-Control") == "public, max-age=60",
+            str(response.headers),
+        )
+    finally:
+        server.PUBLIC_SERVERS = original
+
+    try:
+        server.configured_public_servers(
+            '[{"name":"bad","url":"javascript:alert(1)"}]'
+        )
+        check("directory rejects non-HTTP server URLs", False, "accepted URL")
+    except ValueError:
+        check("directory rejects non-HTTP server URLs", True)
 
 
 async def test_chat_flow():
@@ -763,6 +793,7 @@ async def main():
         test_migration,
         test_origin_policy,
         test_room_endpoint,
+        test_public_server_directory,
         test_chat_flow,
         test_backpressure,
         test_rate_limit,

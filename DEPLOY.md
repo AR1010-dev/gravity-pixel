@@ -26,6 +26,19 @@ Everything is environment variables read at startup:
 | `CHAT_ALLOWED_HOSTS` | empty | Comma-separated `Host` values. Empty means "any host", which is only safe behind a proxy that rewrites `Host`. |
 | `CHAT_ALLOWED_ORIGINS` | empty | Comma-separated origins for `Origin`/`Sec-Fetch-Site` checks. Set this to the public origin. |
 | `CHAT_DATA_DIR` | `chat-server/data` | Directory for `chat.sqlite`; created `0700`, database `0600`. |
+| `CHAT_PUBLIC_SERVERS` | empty | JSON array of curated `{ "name", "url" }` entries served from `/servers` (maximum 100). |
+
+To host a public server directory, set `CHAT_PUBLIC_SERVERS` on the directory
+host, for example:
+
+```sh
+CHAT_PUBLIC_SERVERS='[{"name":"Main","url":"https://chat.example.com"}]' python server.py
+```
+
+The `/servers` endpoint is read-only, cached for 60 seconds, and allows
+cross-origin reads because its contents are public. The operator maintains the
+list; listed hosts are not probed or auto-registered. In the client, use
+`DIRECTORY https://directory.example.com` followed by `SERVERS`.
 
 Set `CHAT_ALLOWED_HOSTS=chat.example.com` and
 `CHAT_ALLOWED_ORIGINS=https://chat.example.com` in production. Without them the

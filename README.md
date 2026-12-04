@@ -25,6 +25,18 @@ The service binds `127.0.0.1:3000` by default. Environment variables:
 - `CHAT_ALLOWED_ORIGINS` — comma-separated extra origins allowed to open the
   WebSocket, for use behind a reverse proxy (same-origin is always allowed)
 - `CHAT_DATA_DIR` — directory holding `chat.sqlite`, default `chat-server/data`
+- `CHAT_PUBLIC_SERVERS` — optional JSON array of public server entries for the
+  `/servers` directory endpoint; each entry has a `name` and HTTP(S) `url`
+
+For example, configure the directory host with:
+
+```sh
+export CHAT_PUBLIC_SERVERS='[{"name":"Main","url":"https://chat.example.com"}]'
+```
+
+`/servers` is a public, read-only endpoint and is cached for 60 seconds. Keep
+the list curated by the directory operator; the service does not probe or
+automatically register listed servers.
 
 See [`DEPLOY.md`](./DEPLOY.md) for a TLS reverse proxy, a systemd unit and
 backup instructions.
@@ -51,9 +63,21 @@ Open `http://localhost:3000` and use:
 - `LEAVE` to disconnect
 - `NAME <text>` to set the display name
 - `WHO` to list everyone in the room
+- `CLEAR` to clear the local transcript, `SETTINGS` to inspect current settings
+- `STATUS` to inspect the room connection, `RECONNECT` to reconnect without
+  leaving the room, `VERSION` to check the client and protocol versions
+- `DIRECTORY <origin>` to select a public directory, then `SERVERS` to list its
+  configured servers; `DIRECTORY RESET` returns to the selected chat server
 - `COPY` to copy the visible transcript to the clipboard
 - `THEME` to list the 20 colour schemes, `THEME <1-20>` to apply one; the
   choice is remembered in `localStorage`
+
+The client can also be hosted separately from the chat service. Use
+`SERVER <HTTP(S) origin>` to set its address, then `JOIN <number> [key]`; the
+address is remembered in `localStorage`. The chat service must allow the
+client's web origin in `CHAT_ALLOWED_ORIGINS`. Browsers give pages opened as
+`file://` an opaque `null` origin, which the service rejects by default; host
+the HTML on an HTTP(S) origin instead of allowing `null` for a public service.
 
 Messages show `[HH:MM] NAME: TEXT`. `PageUp` and `PageDown` scroll the history;
 typing returns to the bottom. The transcript is mirrored into an off-screen

@@ -31,8 +31,8 @@ SEND_QUEUE_SIZE = 32
 PROTOCOL_VERSION = 1
 COMMIT_INTERVAL_SECONDS = 0.25
 COMMIT_BATCH_SIZE = 32
-DEFAULT_HOST = "127.0.0.1"
-DEFAULT_ALLOWED_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+DEFAULT_HOST = "0.0.0.0"
+DEFAULT_ALLOWED_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "0.0.0.0"})
 MESSAGE_BURST = 10.0
 MESSAGE_REFILL_PER_SECOND = 3.0
 JOIN_BURST = 5.0
@@ -106,6 +106,61 @@ ALLOWED_ORIGINS = frozenset(
 ALLOWED_HOSTS = DEFAULT_ALLOWED_HOSTS | frozenset(
     host.lower() for host in _env_values("CHAT_ALLOWED_HOSTS")
 )
+
+
+def configured_public_servers(raw: str | None = None) -> list[dict[str, str]]:
+    raw = os.environ.get("CHAT_PUBLIC_SERVERS", "") if raw is None else raw
+    if not raw.strip():
+        return []
+    try:
+        entries = json.loads(raw)
+    except json.JSONDecodeError as error:
+        raise ValueError("CHAT_PUBLIC_SERVERS must be a JSON array") from error
+    if not isinstance(entries, list):
+        raise ValueError("CHAT_PUBLIC_SERVERS must be a JSON array")
+    if len(entries) > 100:
+        raise ValueError("CHAT_PUBLIC_SERVERS supports at most 100 entries")
+
+    servers = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            raise ValueError("Each public server must be an object")
+        name = entry.get("name")
+        value = entry.get("url")
+        if not isinstance(name, str):
+            raise ValueError("Each public server needs a name of 1-40 characters")
+        name = name.strip()
+        if (
+            not name
+            or len(name) > 40
+            or any(ord(char) < 32 or ord(char) == 127 for char in name)
+        ):
+            raise ValueError("Each public server needs a name of 1-40 characters")
+        if not isinstance(value, str) or len(value) > 2048:
+            raise ValueError("Each public server needs an HTTP(S) origin")
+        try:
+            parts = urlsplit(value.strip())
+            hostname = parts.hostname
+            parts.port
+        except ValueError as error:
+            raise ValueError("Invalid public server origin") from error
+        if (
+            parts.scheme.lower() not in {"http", "https"}
+            or not hostname
+            or parts.username
+            or parts.password
+            or parts.path not in {"", "/"}
+            or parts.query
+            or parts.fragment
+        ):
+            raise ValueError("Public server URLs must be HTTP(S) origins")
+        servers.append(
+            {"name": name, "url": f"{parts.scheme.lower()}://{parts.netloc}"}
+        )
+    return servers
+
+
+PUBLIC_SERVERS = configured_public_servers()
 
 
 def iso_at(timestamp: float) -> str:
@@ -480,6 +535,17 @@ async def health(request: web.Request) -> web.Response:
     )
 
 
+async def list_public_servers(request: web.Request) -> web.Response:
+    del request
+    return web.json_response(
+        {"servers": PUBLIC_SERVERS},
+        headers={
+            "Access-Control-Allow-Origin": "*",
+            "Cache-Control": "public, max-age=60",
+        },
+    )
+
+
 async def create_room(request: web.Request) -> web.Response:
     if not origin_allowed(request):
         logger.warning(
@@ -735,6 +801,7 @@ def create_app(database_path: Path = DATABASE_PATH) -> web.Application:
     app.router.add_post("/rooms", create_room)
     app.router.add_get("/chat", chat)
     app.router.add_get("/healthz", health)
+    app.router.add_get("/servers", list_public_servers)
 
     async def on_startup(application: web.Application) -> None:
         database_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)

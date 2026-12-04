@@ -75,6 +75,7 @@ const sandbox = {
     if (found) found.cancelled = true;
   },
   WebSocket: FakeSocket,
+  URL,
   Math: Object.assign(Object.create(Math), { random: () => 0.5 }),
   location: { host: "127.0.0.1:3000", protocol: "http:" },
   fetch: async () => ({ ok: false, status: 500 }),
@@ -233,6 +234,46 @@ check("manual join cancels the pending retry", pendingTimer() === undefined);
 lastSocket().open();
 check("manual join targets the new room",
   lastSocket().sent[0].room === "8", JSON.stringify(lastSocket().sent));
+
+type("leave");
+enter();
+sandbox.location.host = "";
+vm.runInContext("chatServerUrl = null", sandbox);
+const socketsBeforeMissingServer = FakeSocket.instances.length;
+type("join 9");
+enter();
+check("standalone join asks for a server",
+  FakeSocket.instances.length === socketsBeforeMissingServer,
+  String(FakeSocket.instances.length));
+type("server https://chat.example.test");
+enter();
+type("join 9");
+enter();
+check("standalone page joins configured server",
+  lastSocket().url === "wss://chat.example.test/chat", lastSocket().url);
+lastSocket().open();
+check("configured server receives join frame",
+  lastSocket().sent[0].room === "9", JSON.stringify(lastSocket().sent));
+lastSocket().message({ type: "joined", room: "9" });
+lastSocket().message({ type: "message", id: 11, name: "Bob", text: "saved" });
+const socketBeforeManualReconnect = lastSocket();
+const socketsBeforeManualReconnect = FakeSocket.instances.length;
+type("reconnect");
+enter();
+check("RECONNECT opens a fresh socket immediately",
+  FakeSocket.instances.length === socketsBeforeManualReconnect + 1,
+  String(FakeSocket.instances.length));
+check("RECONNECT closes the old socket without scheduling a retry",
+  socketBeforeManualReconnect.closed && pendingTimer() === undefined,
+  String(pendingTimer()));
+const manualReconnect = lastSocket();
+manualReconnect.open();
+check("RECONNECT rejoins the same room",
+  manualReconnect.sent[0].room === "9", JSON.stringify(manualReconnect.sent));
+manualReconnect.message({ type: "joined", room: "9" });
+check("RECONNECT requests messages newer than the watermark",
+  manualReconnect.sent.some((item) => item.type === "since" && item.id === 11),
+  JSON.stringify(manualReconnect.sent));
 
 const failed = results.filter((item) => !item.ok);
 for (const item of results) {

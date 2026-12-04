@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src 'none'; connect-src 'self' ws: wss:;">
-  <title>NBJAT v0.02a</title>
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src 'none'; connect-src 'self' http: https: ws: wss:;">
+  <title>NBJAT v0.02c</title>
   <style>
     :root {
       color-scheme: dark;
@@ -40,7 +40,7 @@
       align-items: center;
       justify-content: center;
       box-sizing: border-box;
-      padding: 16px;
+      padding: 8px;
       font-family: "Courier New", monospace;
     }
 
@@ -49,7 +49,7 @@
       display: flex;
       flex-direction: column;
       gap: 10px;
-      width: min(92vw, 82vh);
+      width: min(calc(100vw - 16px), calc(100vh - 40px));
       padding: 16px 16px 10px;
       border-radius: 10px;
       background: linear-gradient(180deg, var(--case-a) 0%, var(--case-b) 45%, var(--case-c) 100%);
@@ -356,6 +356,12 @@
     let startupDone = false;
     let viewOffset = 0;
     let activeRoomKey = "";
+    let chatServerUrl = storedChatServerUrl() || sameOriginChatServerUrl();
+    let directoryUrl = storedDirectoryUrl();
+    let directoryIsCustom = directoryUrl !== null;
+    if (!directoryUrl) {
+      directoryUrl = chatServerUrl;
+    }
     const transcriptNode =
       typeof document.createElement === "function"
         ? document.getElementById("transcript")
@@ -386,8 +392,10 @@
       help: {
         text: [
           "CREATE, JOIN <NO> [KEY], SAY <TEXT>,",
-          "LEAVE, NAME <TEXT>, WHO, COPY,",
-          "THEME 1-20",
+          "SERVER <URL>, DIRECTORY <URL>, SERVERS,",
+          "CLEAR, SETTINGS, STATUS, RECONNECT,",
+          "VERSION, HOST, LEAVE, WHO, COPY,",
+          "NAME <TEXT>, THEME 1-20",
         ],
         color: AMBER,
       },
@@ -535,14 +543,63 @@
         : null;
     }
 
+    function normalizeChatServerUrl(value) {
+      try {
+        const url = new URL(value);
+        if (
+          !["http:", "https:"].includes(url.protocol) ||
+          !url.hostname ||
+          url.username ||
+          url.password ||
+          (url.pathname !== "/" && url.pathname !== "") ||
+          url.search ||
+          url.hash
+        ) {
+          return null;
+        }
+        return url.origin;
+      } catch {
+        return null;
+      }
+    }
+
+    function storedChatServerUrl() {
+      if (typeof localStorage === "undefined") {
+        return null;
+      }
+      try {
+        return normalizeChatServerUrl(localStorage.getItem("nbjat-chat-server"));
+      } catch {
+        return null;
+      }
+    }
+
+    function storedDirectoryUrl() {
+      if (typeof localStorage === "undefined") {
+        return null;
+      }
+      try {
+        return normalizeChatServerUrl(localStorage.getItem("nbjat-directory"));
+      } catch {
+        return null;
+      }
+    }
+
+    function sameOriginChatServerUrl() {
+      if (!location.host || !["http:", "https:"].includes(location.protocol)) {
+        return null;
+      }
+      return `${location.protocol}//${location.host}`;
+    }
+
     function joinChat(value, key = "") {
       const room = normalizeRoomNumber(value);
       if (room === null) {
         addResponse("USAGE: JOIN <32-BIT NUMBER 0-4294967295>", AMBER);
         return;
       }
-      if (!location.host) {
-        addResponse("OPEN THIS PAGE THROUGH THE CHAT SERVER URL", AMBER);
+      if (!chatServerUrl) {
+        addResponse("SET SERVER <HTTP(S) URL> FIRST", AMBER);
         return;
       }
 
@@ -565,8 +622,9 @@
       if (room === null) {
         return;
       }
-      const protocol = location.protocol === "https:" ? "wss:" : "ws:";
-      const socket = new WebSocket(`${protocol}//${location.host}/chat`);
+      const serverUrl = new URL(chatServerUrl);
+      const protocol = serverUrl.protocol === "https:" ? "wss:" : "ws:";
+      const socket = new WebSocket(`${protocol}//${serverUrl.host}/chat`);
       let opened = false;
       chatSocket = socket;
       socket.addEventListener("open", () => {
@@ -696,7 +754,11 @@
     async function createChatRoom() {
       addResponse("CREATING CHAT ROOM...", TERMINAL_INFO);
       try {
-        const response = await fetch("/rooms", { method: "POST" });
+        if (!chatServerUrl) {
+          addResponse("SET SERVER <HTTP(S) URL> FIRST", AMBER);
+          return;
+        }
+        const response = await fetch(new URL("/rooms", chatServerUrl), { method: "POST" });
         if (!response.ok) {
           addResponse(`ROOM CREATION FAILED: SERVER ERROR ${response.status}`, AMBER);
           return;
@@ -721,6 +783,47 @@
       }
     }
 
+    async function showPublicServers() {
+      if (!directoryUrl) {
+        addResponse("SET DIRECTORY <HTTP(S) ORIGIN> FIRST", AMBER);
+        return;
+      }
+      try {
+        const response = await fetch(new URL("/servers", directoryUrl), {
+          headers: { Accept: "application/json" },
+        });
+        if (!response.ok) {
+          addResponse(`SERVER DIRECTORY ERROR ${response.status}`, AMBER);
+          return;
+        }
+        const result = await response.json();
+        if (!result || !Array.isArray(result.servers)) {
+          addResponse("SERVER DIRECTORY RESPONSE INVALID", AMBER);
+          return;
+        }
+        const servers = result.servers.filter((entry) =>
+          entry && typeof entry.name === "string" && entry.name.trim() &&
+          normalizeChatServerUrl(entry.url),
+        );
+        if (servers.length === 0) {
+          addResponse("NO PUBLIC SERVERS LISTED", TERMINAL_INFO);
+          return;
+        }
+        for (const server of servers.slice(0, 20)) {
+          addResponse(
+            `${server.name.trim().slice(0, 40)}: ${normalizeChatServerUrl(server.url)}`,
+            TERMINAL_INFO,
+          );
+        }
+        if (servers.length > 20) {
+          addResponse(`${servers.length - 20} MORE SERVERS NOT SHOWN`, TERMINAL_INFO);
+        }
+        addResponse("CONNECT WITH SERVER <ORIGIN>", AMBER);
+      } catch {
+        addResponse("SERVER DIRECTORY UNAVAILABLE", AMBER);
+      }
+    }
+
     function sendChatMessage(text) {
       if (!chatSocket || chatSocket.readyState !== WebSocket.OPEN) {
         addResponse(
@@ -739,6 +842,85 @@
     function runCommand(command) {
       const [, baseCommand, arg] = /^(\S+)(?:\s+([\s\S]*))?$/.exec(command.trim());
       const normalizedCommand = baseCommand.toLowerCase();
+      if (normalizedCommand === "clear") {
+        if (arg) {
+          addResponse("USAGE: CLEAR", AMBER);
+          return;
+        }
+        history = [];
+        viewOffset = 0;
+        if (transcriptNode) {
+          while (transcriptNode.firstChild) {
+            transcriptNode.removeChild(transcriptNode.firstChild);
+          }
+        }
+        addResponse("SCREEN CLEARED", TERMINAL_INFO);
+        return;
+      }
+      if (normalizedCommand === "settings") {
+        if (arg) {
+          addResponse("USAGE: SETTINGS", AMBER);
+          return;
+        }
+        addResponse(`NAME: ${gameState.user}`, TERMINAL_INFO);
+        addResponse(`THEME: ${THEMES[activeTheme].name}`, TERMINAL_INFO);
+        addResponse(`SERVER: ${chatServerUrl || "NOT SET"}`, TERMINAL_INFO);
+        addResponse(`DIRECTORY: ${directoryUrl || "NOT SET"}`, TERMINAL_INFO);
+        addResponse(
+          `CHAT: ${chatSocket && chatSocket.readyState === WebSocket.OPEN
+            ? "CONNECTED"
+            : activeRoom === null ? "OFFLINE" : "CONNECTING"}`,
+          TERMINAL_INFO,
+        );
+        return;
+      }
+      if (normalizedCommand === "status") {
+        if (arg) {
+          addResponse("USAGE: STATUS", AMBER);
+          return;
+        }
+        const connection = chatSocket && chatSocket.readyState === WebSocket.OPEN
+          ? "CONNECTED"
+          : activeRoom !== null && chatSocket
+            ? "CONNECTING"
+            : activeRoom !== null && reconnectTimer !== null
+              ? "RETRY WAIT"
+              : "OFFLINE";
+        addResponse(`CONNECTION: ${connection}`, TERMINAL_INFO);
+        addResponse(`ROOM: ${currentRoom ?? activeRoom ?? "NONE"}`, TERMINAL_INFO);
+        addResponse(`SERVER: ${chatServerUrl || "NOT SET"}`, TERMINAL_INFO);
+        return;
+      }
+      if (normalizedCommand === "version") {
+        if (arg) {
+          addResponse("USAGE: VERSION", AMBER);
+          return;
+        }
+        addResponse("NBJAT-286 v0.02c", TERMINAL_INFO);
+        addResponse(`PROTOCOL ${PROTOCOL_VERSION}`, TERMINAL_INFO);
+        return;
+      }
+      if (normalizedCommand === "reconnect") {
+        if (arg) {
+          addResponse("USAGE: RECONNECT", AMBER);
+          return;
+        }
+        if (activeRoom === null) {
+          addResponse("JOIN A ROOM FIRST", AMBER);
+          return;
+        }
+        cancelReconnect();
+        reconnectAttempt = 0;
+        const previousSocket = chatSocket;
+        chatSocket = null;
+        currentRoom = null;
+        if (previousSocket) {
+          previousSocket.close();
+        }
+        addResponse(`RECONNECTING TO ROOM ${activeRoom}`, TERMINAL_INFO);
+        connect();
+        return;
+      }
       if (normalizedCommand === "theme") {
         if (arg === undefined) {
           addResponse(
@@ -771,6 +953,84 @@
         }
         const [roomArg, keyArg] = arg.trim().split(/\s+/);
         joinChat(roomArg, keyArg);
+        return;
+      }
+      if (normalizedCommand === "host") {
+        if (arg) {
+          addResponse("USAGE: HOST", AMBER);
+          return;
+        }
+        addResponse("A BROWSER PAGE CANNOT HOST A SERVER.", AMBER);
+        addResponse("START YOUR OWN PYTHON SERVER:", TERMINAL_INFO);
+        addResponse("cd chat-server", TERMINAL_MAIN);
+        addResponse("python3 -m pip install -r requirements.txt", TERMINAL_MAIN);
+        addResponse("python3 server.py", TERMINAL_MAIN);
+        addResponse("THEN OPEN http://localhost:3000", TERMINAL_INFO);
+        addResponse("REMOTE HOSTS NEED HTTPS + A REVERSE PROXY.", AMBER);
+        addResponse("USE SERVER <HTTP(S) ORIGIN> TO CONNECT.", TERMINAL_INFO);
+        return;
+      }
+      if (normalizedCommand === "directory") {
+        if (arg === undefined) {
+          addResponse(
+            directoryUrl ? `SERVER DIRECTORY: ${directoryUrl}` : "NO DIRECTORY SET",
+            TERMINAL_INFO,
+          );
+          addResponse("DIRECTORY <HTTP(S) ORIGIN>", AMBER);
+          addResponse("DIRECTORY RESET TO USE SERVER URL", AMBER);
+          return;
+        }
+        if (arg.toLowerCase() === "reset") {
+          directoryUrl = chatServerUrl;
+          directoryIsCustom = false;
+          try {
+            localStorage.removeItem("nbjat-directory");
+          } catch {}
+          addResponse(`DIRECTORY RESET: ${directoryUrl || "NOT SET"}`, TERMINAL_INFO);
+          return;
+        }
+        const nextDirectoryUrl = normalizeChatServerUrl(arg.trim());
+        if (!nextDirectoryUrl) {
+          addResponse("USAGE: DIRECTORY <HTTP(S) ORIGIN>", AMBER);
+          return;
+        }
+        directoryUrl = nextDirectoryUrl;
+        directoryIsCustom = true;
+        try {
+          localStorage.setItem("nbjat-directory", directoryUrl);
+        } catch {}
+        addResponse(`DIRECTORY SET: ${directoryUrl}`, TERMINAL_INFO);
+        return;
+      }
+      if (normalizedCommand === "servers") {
+        if (arg !== undefined) {
+          addResponse("USAGE: SERVERS", AMBER);
+          return;
+        }
+        return showPublicServers();
+      }
+      if (normalizedCommand === "server") {
+        if (arg === undefined) {
+          addResponse(
+            chatServerUrl ? `CHAT SERVER: ${chatServerUrl}` : "NO CHAT SERVER SET",
+            TERMINAL_INFO,
+          );
+          addResponse("SERVER <HTTP(S) URL>", AMBER);
+          return;
+        }
+        const serverUrl = normalizeChatServerUrl(arg.trim());
+        if (!serverUrl) {
+          addResponse("USAGE: SERVER <HTTP(S) ORIGIN>", AMBER);
+          return;
+        }
+        chatServerUrl = serverUrl;
+        if (!directoryIsCustom) {
+          directoryUrl = serverUrl;
+        }
+        try {
+          localStorage.setItem("nbjat-chat-server", serverUrl);
+        } catch {}
+        addResponse(`CHAT SERVER SET: ${serverUrl}`, TERMINAL_INFO);
         return;
       }
       if (normalizedCommand === "who") {
