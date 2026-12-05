@@ -211,7 +211,7 @@ def split_host(host: str | None) -> tuple[str | None, int | None]:
 
 def origin_allowed(request: Any) -> bool:
     """Accept trusted hosts from same-origin or explicitly trusted origins.
-
+/
     The request Host must be on the allowlist *and* match the Origin, so a
     DNS-rebound name cannot pass by matching itself. Cross-site requests must
     use an explicitly configured origin. Requests without Origin (CLI tools,
