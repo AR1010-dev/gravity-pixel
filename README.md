@@ -8,7 +8,7 @@ The service in [`chat-server/`](./chat-server) serves the page and WebSocket cha
 
 ```sh
 cd chat-server
-python -m pip install -r requirements.txt
+python -m pip install .
 python server.py
 ```
 
@@ -150,6 +150,6 @@ bash tests/run.sh --soak   # adds a WebSocket fanout soak
 python3 tests/live_check.py  # Flask-Sock WebSocket integration checks
 ```
 
-`tests/run.sh` needs the packages in `chat-server/requirements.txt` and `node`.
+`tests/run.sh` needs the dependencies declared in `chat-server/pyproject.toml` and `node`.
 It starts a real threaded Flask server for HTTP/WebSocket checks, then extracts
 the inline script from `index.html` and drives it in a canvas stub.

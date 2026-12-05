@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gravity-pixel-chat"
+version = "1.0.0"
+description = "Flask and WebSocket chat server for Gravity Pixel"
+requires-python = ">=3.10"
+dependencies = [
+  "Flask>=3.0,<4",
+  "flask-sock>=0.7,<1",
+  "gunicorn>=23,<24",
+]
+
+[tool.setuptools]
+py-modules = ["server"]

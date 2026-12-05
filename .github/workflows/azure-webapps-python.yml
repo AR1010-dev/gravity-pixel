@@ -21,7 +21,7 @@ name: Build and deploy Python app to Azure Web App
 
 env:
   AZURE_WEBAPP_NAME: your-app-name  # set this to the name of your Azure Web App
-  PYTHON_VERSION: '3.8'              # set this to the Python version to use
+  PYTHON_VERSION: '3.10'             # set this to the Python version to use
 
 on:
   push:
@@ -43,6 +43,7 @@ jobs:
         with:
           python-version: ${{ env.PYTHON_VERSION }}
           cache: 'pip'
+          cache-dependency-path: chat-server/pyproject.toml
 
       - name: Create and start virtual environment
         run: |
@@ -50,7 +51,7 @@ jobs:
           source venv/bin/activate
 
       - name: Install dependencies
-        run: pip install -r requirements.txt
+        run: pip install -e ./chat-server
 
       # Optional: Add step to run tests here (PyTest, Django test suites, etc.)
 

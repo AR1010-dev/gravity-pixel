@@ -7,13 +7,13 @@ and a probe at `/healthz`. State lives in one SQLite file.
 ## 1. Requirements
 
 - Python 3.10 or newer (the code uses `X | None` annotations).
-- Flask, Flask-Sock and Gunicorn from `chat-server/requirements.txt`.
+- Flask, Flask-Sock and Gunicorn from `chat-server/pyproject.toml`.
 - A reverse proxy that terminates TLS and forwards WebSocket upgrades.
 
 ```sh
 cd chat-server
 python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt
+.venv/bin/pip install .
 ```
 
 ## 2. Configuration
@@ -174,7 +174,7 @@ not. Rooms expire after 30 days of inactivity and messages are pruned to
 
 1. Stop the unit (`systemctl stop nbjat`); the shutdown hook commits any
    pending rows.
-2. Replace the files, run `pip install -r requirements.txt`.
+2. Replace the files, run `pip install .`.
 3. Start the unit and check `/healthz` reports the expected `protocol`.
 
 The server migrates older databases in place on startup (`rooms.key_hash` is
