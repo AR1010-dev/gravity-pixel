@@ -77,7 +77,17 @@ const sandbox = {
   WebSocket: FakeSocket,
   URL,
   Math: Object.assign(Object.create(Math), { random: () => 0.5 }),
-  location: { host: "127.0.0.1:3000", protocol: "http:" },
+  location: {
+    host: "ar1010-dev.github.io",
+    hostname: "ar1010-dev.github.io",
+    protocol: "https:",
+  },
+  localStorage: {
+    getItem: (key) => key === "nbjat-chat-server"
+      ? "https://ar1010-dev.github.io"
+      : null,
+    setItem() {},
+  },
   fetch: async () => ({ ok: false, status: 500 }),
   console,
 };
@@ -132,6 +142,9 @@ check("JOIN opens one socket", FakeSocket.instances.length === 1,
   String(FakeSocket.instances.length));
 
 const first = lastSocket();
+check("GitHub Pages defaults to the Render chat backend",
+  first.url === "wss://gravity-pixel-ar1010-dev-chat.onrender.com/chat",
+  first.url);
 first.open();
 check("join frame sent on open",
   first.sent.length === 1 && first.sent[0].type === "join"
@@ -158,7 +171,8 @@ fireTimer();
 check("retry opens a new socket", FakeSocket.instances.length === 2,
   String(FakeSocket.instances.length));
 const second = lastSocket();
-check("retry targets the same endpoint", second.url === "ws://127.0.0.1:3000/chat",
+check("retry targets the same endpoint",
+  second.url === "wss://gravity-pixel-ar1010-dev-chat.onrender.com/chat",
   second.url);
 second.open();
 check("retry rejoins the same room",

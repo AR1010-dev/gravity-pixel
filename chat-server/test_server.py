@@ -8,6 +8,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from simple_websocket import Client
 from werkzeug.serving import make_server
@@ -156,6 +157,56 @@ class ChatServerTests(unittest.TestCase):
         ).fetchone()[0]
         database.close()
         self.assertEqual(key_hash, hashlib.sha256(created.json["key"].encode()).hexdigest())
+
+    def test_explicit_pages_origin_can_create_rooms_from_cross_site(self):
+        pages_origin = "https://ar1010-dev.github.io"
+        chat_host = "gravity-pixel-ar1010-dev-chat.onrender.com"
+        with (
+            patch.object(
+                server,
+                "ALLOWED_HOSTS",
+                server.ALLOWED_HOSTS | {chat_host},
+            ),
+            patch.object(
+                server,
+                "ALLOWED_ORIGINS",
+                server.ALLOWED_ORIGINS | {pages_origin},
+            ),
+        ):
+            client = self.running.app.test_client()
+            created = client.post(
+                "/rooms",
+                headers={
+                    "Host": chat_host,
+                    "Origin": pages_origin,
+                    "Sec-Fetch-Site": "cross-site",
+                },
+            )
+            self.assertEqual(created.status_code, 201)
+            self.assertEqual(
+                created.headers["Access-Control-Allow-Origin"], pages_origin
+            )
+            self.assertEqual(created.headers["Vary"], "Origin")
+
+            cross_site_socket = Client.connect(
+                f"ws://127.0.0.1:{self.running.httpd.server_port}/chat",
+                headers={
+                    "Origin": pages_origin,
+                    "Sec-Fetch-Site": "cross-site",
+                },
+            )
+            self.running.websockets.append(cross_site_socket)
+            self.assertEqual(self.receive_json(cross_site_socket)["type"], "hello")
+
+            rejected = client.post(
+                "/rooms",
+                headers={
+                    "Host": chat_host,
+                    "Origin": "https://untrusted.example",
+                    "Sec-Fetch-Site": "cross-site",
+                },
+            )
+            self.assertEqual(rejected.status_code, 403)
 
     def test_websocket_connection_limit_is_enforced_before_upgrade(self):
         state = self.running.app.extensions[server.STATE_KEY]

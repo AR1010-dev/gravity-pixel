@@ -210,19 +210,25 @@ def split_host(host: str | None) -> tuple[str | None, int | None]:
 
 
 def origin_allowed(request: Any) -> bool:
-    """Accept loopback/configured hosts from same-origin browsers only.
+    """Accept trusted hosts from same-origin or explicitly trusted origins.
 
     The request Host must be on the allowlist *and* match the Origin, so a
-    DNS-rebound name cannot pass by matching itself. Requests without Origin
-    (CLI tools, tests) are accepted once the Host is trusted.
+    DNS-rebound name cannot pass by matching itself. Cross-site requests must
+    use an explicitly configured origin. Requests without Origin (CLI tools,
+    tests) are accepted once the Host is trusted.
     """
     hostname, port = split_host(request.host)
     if hostname is None or hostname not in ALLOWED_HOSTS:
         return False
+    origin = request.headers.get("Origin")
     fetch_site = request.headers.get("Sec-Fetch-Site")
     if fetch_site not in (None, "same-origin", "none"):
-        return False
-    origin = request.headers.get("Origin")
+        if (
+            fetch_site != "cross-site"
+            or origin is None
+            or origin.rstrip("/") not in ALLOWED_ORIGINS
+        ):
+            return False
     if origin is None:
         return True
     if origin.rstrip("/") in ALLOWED_ORIGINS:
@@ -848,10 +854,20 @@ def create_app(database_path: Path = DATABASE_PATH) -> Flask:
                 request.host,
             )
             return make_response("Origin not allowed", 403)
+
+        def add_origin_header(response: Any) -> Any:
+            origin = request.headers.get("Origin")
+            if origin is not None and origin.rstrip("/") in ALLOWED_ORIGINS:
+                response.headers["Access-Control-Allow-Origin"] = origin.rstrip("/")
+                response.headers["Vary"] = "Origin"
+            return response
+
         address = request.remote_addr or "unknown"
         with state.lock:
             if not state.room_limiter.allow(address):
-                return make_response("Too many rooms, try again later", 429)
+                return add_origin_header(
+                    make_response("Too many rooms, try again later", 429)
+                )
             for _ in range(100):
                 room = str(secrets.randbelow(0x100000000))
                 key = secrets.token_urlsafe(9)
@@ -865,13 +881,19 @@ def create_app(database_path: Path = DATABASE_PATH) -> Flask:
                     continue
                 except sqlite3.Error:
                     logger.exception("Could not create chat room")
-                    return make_response("Room could not be created", 500)
+                    return add_origin_header(
+                        make_response("Room could not be created", 500)
+                    )
                 try:
                     prune_rooms(state.database, state.rooms)
                 except sqlite3.Error:
                     logger.exception("Could not prune chat rooms")
-                return jsonify({"room": room, "key": key}), 201
-        return make_response("Could not allocate a unique room number", 503)
+                return add_origin_header(
+                    make_response(jsonify({"room": room, "key": key}), 201)
+                )
+        return add_origin_header(
+            make_response("Could not allocate a unique room number", 503)
+        )
 
     @sock.route("/chat")
     def chat(websocket: Any) -> None:

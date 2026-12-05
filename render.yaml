@@ -1,0 +1,16 @@
+services:
+  - type: web
+    name: gravity-pixel-ar1010-dev-chat
+    runtime: python
+    plan: free
+    rootDir: chat-server
+    buildCommand: pip install .
+    startCommand: gunicorn --bind 0.0.0.0:$PORT --workers 1 --worker-class gthread --threads 300 server:app
+    healthCheckPath: /healthz
+    envVars:
+      - key: CHAT_ALLOWED_HOSTS
+        value: gravity-pixel-ar1010-dev-chat.onrender.com
+      - key: CHAT_ALLOWED_ORIGINS
+        value: https://ar1010-dev.github.io
+      - key: CHAT_DATA_DIR
+        value: /tmp/gravity-pixel-chat

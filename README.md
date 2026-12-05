@@ -53,8 +53,9 @@ See [`DEPLOY.md`](./DEPLOY.md) for a TLS reverse proxy, a systemd unit and
 backup instructions.
 
 Browsers are accepted only when the `Host` is allowed and the `Origin` matches
-it, so a rebound DNS name cannot reach the service. Clients that send no
-`Origin` (curl, tests) are accepted once the `Host` is allowed.
+it or is explicitly listed in `CHAT_ALLOWED_ORIGINS`, so a rebound DNS name
+cannot reach the service. Clients that send no `Origin` (curl, tests) are
+accepted once the `Host` is allowed.
 
 Storage is bounded: the newest 500 messages per room, at most 20000 messages
 and 1000 rooms overall. Rooms with no messages expire after a day, and when the
@@ -100,6 +101,12 @@ address is remembered in `localStorage`. The chat service must allow the
 client's web origin in `CHAT_ALLOWED_ORIGINS`. Browsers give pages opened as
 `file://` an opaque `null` origin, which the service rejects by default; host
 the HTML on an HTTP(S) origin instead of allowing `null` for a public service.
+
+The GitHub Pages site uses the Render backend declared in [`render.yaml`](./render.yaml).
+Create a Render Blueprint from this repository to bring the backend online; it
+will then be selected automatically by the Pages client. The free Render
+service may sleep when idle, and its filesystem is temporary, so stored chat
+history can be lost when the service restarts.
 
 Messages show `[HH:MM] NAME: TEXT`. `PageUp` and `PageDown` scroll the history;
 typing returns to the bottom. The transcript is mirrored into an off-screen

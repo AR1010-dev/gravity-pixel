@@ -447,7 +447,9 @@
     let startupDone = false;
     let viewOffset = 0;
     let activeRoomKey = "";
-    let chatServerUrl = storedChatServerUrl() || sameOriginChatServerUrl();
+    const PAGES_CHAT_SERVER_URL =
+      "https://gravity-pixel-ar1010-dev-chat.onrender.com";
+    let chatServerUrl = initialChatServerUrl();
     let directoryUrl = storedDirectoryUrl();
     let directoryIsCustom = directoryUrl !== null;
     if (!directoryUrl) {
@@ -837,6 +839,24 @@
         return null;
       }
       return `${location.protocol}//${location.host}`;
+    }
+
+    function defaultChatServerUrl() {
+      if (location.hostname === "ar1010-dev.github.io") {
+        return PAGES_CHAT_SERVER_URL;
+      }
+      return sameOriginChatServerUrl();
+    }
+
+    function initialChatServerUrl() {
+      const saved = storedChatServerUrl();
+      if (
+        location.hostname === "ar1010-dev.github.io" &&
+        saved === sameOriginChatServerUrl()
+      ) {
+        return PAGES_CHAT_SERVER_URL;
+      }
+      return saved || defaultChatServerUrl();
     }
 
     function joinChat(value, key = "") {
